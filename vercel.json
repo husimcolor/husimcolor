@@ -1,99 +1,45 @@
 {
-  "outputDirectory": "dist",
-  "crons": [
+  "builds": [
     {
-      "path": "/api/cron-email-outbox",
-      "schedule": "0 0 * * *"
+      "src": "**/*",
+      "use": "@vercel/static"
     }
   ],
-  "functions": {
-    "api/trpc/[...trpc].ts": {
-      "maxDuration": 30
-    },
-    "api/pdf-report.ts": {
-      "maxDuration": 30,
-      "includeFiles": "server/assets/HusimPdfKorean.ttf"
-    },
-    "api/couple-pdf-report.ts": {
-      "maxDuration": 30,
-      "includeFiles": "server/assets/HusimPdfKorean.ttf"
-    },
-    "api/public-sample-report.ts": {
-      "maxDuration": 30,
-      "includeFiles": "public/sample-reports/*.pdf"
-    }
-  },
-  "rewrites": [
-    { "source": "/api/auth/legacy-admin-login", "destination": "/api/trpc/[...trpc]?legacyAdminRoute=legacy-admin-login" },
-    { "source": "/api/auth/legacy-admin-session", "destination": "/api/trpc/[...trpc]?legacyAdminRoute=legacy-admin-session" },
-    { "source": "/api/auth/legacy-admin-logout", "destination": "/api/trpc/[...trpc]?legacyAdminRoute=legacy-admin-logout" },
-    { "source": "/api/cron-email-outbox", "destination": "/api/cron-email-outbox" },
-    { "source": "/api/trpc/:path*", "destination": "/api/trpc/[...trpc]" },
-    { "source": "/api/pdf-report", "destination": "/api/pdf-report" },
-    { "source": "/api/couple-pdf-report", "destination": "/api/couple-pdf-report" },
-    { "source": "/api/public-sample-report", "destination": "/api/public-sample-report" },
-    { "source": "/((?!_expo/|assets/).*)", "destination": "/index.html" }
-  ],
-  "headers": [
+  "routes": [
     {
-      "source": "/(.*)",
-      "headers": [
-        { "key": "X-Content-Type-Options", "value": "nosniff" },
-        { "key": "X-Frame-Options", "value": "DENY" },
-        { "key": "X-XSS-Protection", "value": "1; mode=block" }
-      ]
+      "src": "/.*",
+      "headers": {
+        "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'self'; manifest-src 'self'",
+        "X-Robots-Tag": "noindex, nofollow, noarchive",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()"
+      },
+      "continue": true
     },
     {
-      "source": "/index.html",
-      "headers": [
-        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
-        { "key": "Pragma", "value": "no-cache" },
-        { "key": "Expires", "value": "0" }
-      ]
+      "src": "/api/auth/kakao/login",
+      "dest": "/review-login.html"
     },
     {
-      "source": "/(couple-result|couple-start|couple-card-select|premium-color-select|premium-result|payment)\\.html",
-      "headers": [
-        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
-        { "key": "Pragma", "value": "no-cache" },
-        { "key": "Expires", "value": "0" }
-      ]
+      "src": "/api/.*",
+      "dest": "/blocked.html",
+      "status": 403
     },
     {
-      "source": "/_expo/static/js/(.*)",
-      "headers": [
-        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
-      ]
+      "handle": "filesystem"
     },
     {
-      "source": "/_expo/static/css/(.*)",
-      "headers": [
-        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
-      ]
+      "src": "/",
+      "dest": "/index.html"
     },
     {
-      "source": "/_expo/static/(.*)",
-      "headers": [
-        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
-      ]
+      "src": "/(.*)/",
+      "dest": "/$1.html"
     },
     {
-      "source": "/assets/(.*)",
-      "headers": [
-        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
-      ]
-    },
-    {
-      "source": "/sample-reports/(.*)\\.pdf",
-      "headers": [
-        { "key": "Cache-Control", "value": "public, max-age=300" }
-      ]
-    },
-    {
-      "source": "/api/public-sample-report",
-      "headers": [
-        { "key": "X-Frame-Options", "value": "SAMEORIGIN" }
-      ]
+      "src": "/(.*)",
+      "dest": "/$1.html"
     }
   ]
 }

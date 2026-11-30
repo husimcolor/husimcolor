@@ -1,9 +1,0 @@
-{
-  "extends": "./tsconfig.json",
-  "exclude": [
-    "node_modules",
-    "tests/landingEbookAdminProxy.test.ts",
-    "dist-december",
-    "dist"
-  ]
-}
