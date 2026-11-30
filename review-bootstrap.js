@@ -43,7 +43,7 @@ window.fetch=async function(input,init={}){
   return new Response(JSON.stringify(batch?values:values[0]),{status:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
  }
  if(u.pathname==='/api/public-sample-report'&&['GET','HEAD'].includes(method)){
-  const local=PDFS[u.searchParams.get('product')];if(local)return nativeFetch(local,{method,credentials:'omit'});
+  const local=PDFS[u.searchParams.get('product')];if(local)return nativeFetch(local,{method,credentials:'same-origin'});
  }
  if(!['GET','HEAD'].includes(method)||u.pathname.startsWith('/api/')||!STATIC.has(decodeURIComponent(u.pathname)))throw blocked('fetch',u.href);
  return nativeFetch(input,init);
