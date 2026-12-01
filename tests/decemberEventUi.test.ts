@@ -104,9 +104,24 @@ describe("12월 이벤트 UI 계약", () => {
   it("활성 서버 값일 때만 배너를 표시하고 한국어 필수 문구를 실제 Text에 렌더링한다", () => {
     expect(banner.DecemberEventBanner({ active: false })).toBeNull();
     const tree = banner.DecemberEventBanner({ active: true });
-    expect(nodes(tree).filter((node) => node.type === "Text").map(text)).toEqual(["12월 연말 감사 이벤트", "12월 31일까지"]);
+    expect(nodes(tree).filter((node) => node.type === "Text").map(text)).toEqual(["12월 연말 감사 이벤트", "12월 31일까지", "개인 심화 9,900원 · 관계 심화 60% 할인"]);
     expect(nodes(tree).some((node) => node.type === "Image")).toBe(false);
     expect(nodes(tree).some((node) => node.type === "Pressable")).toBe(false);
+  });
+
+  it("배너 제목18/26·기간14/21과 전체 폭 혜택14/22를 쓰고 가격 강조를 유지한다", () => {
+    const tree = banner.DecemberEventBanner({ active: true });
+    const lines = nodes(tree).filter((node) => node.type === "Text");
+    expect(lines[0].props.style).toMatchObject({ fontSize: 18, lineHeight: 26 });
+    expect(lines[1].props.style).toMatchObject({ fontSize: 14, lineHeight: 21 });
+    expect(lines[2].props.style).toMatchObject({ fontSize: 14, lineHeight: 22, width: "100%" });
+    expect(lines[2].props.numberOfLines).toBeUndefined(); // never truncate enlarged accessibility text
+    expect(tree.props.style.paddingHorizontal).toBeLessThanOrEqual(12);
+    for (const offer of offers) {
+      const prices = nodes(banner.DecemberOfferPrice({ offer })).filter((node) => node.type === "Text");
+      expect(prices[0].props.style.textDecorationLine).toBe("line-through");
+      expect(Number(prices[1].props.style.fontWeight)).toBeGreaterThanOrEqual(800);
+    }
   });
 
   it("기기 시계가 아니라 서버 active와 상품별 응답 금액으로 가격을 결정한다", () => {
@@ -117,7 +132,7 @@ describe("12월 이벤트 UI 계약", () => {
     const priceText = text(banner.DecemberOfferPrice({ offer: customOffer }));
     expect(priceText).toContain("정가 31,000원");
     expect(priceText).toContain("8,700원");
-    expect(priceText).toContain("자격 회원 자동 적용");
+    expect(priceText).toContain("회원가입 없이 자동 할인");
     expect(text(banner.DecemberOfferPrice({ offer: offers[1] }))).toContain("60% 할인");
     expect(bannerSource).not.toContain("Date.now(");
     expect(bannerSource).not.toContain("new Date(");

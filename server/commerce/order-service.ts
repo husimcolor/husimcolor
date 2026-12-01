@@ -38,6 +38,7 @@ import {
 import { isExplicitTestPaymentRuntime } from "./test-runtime";
 import {
   consumeCouponReservation,
+  loadCouponQuote,
   releaseCouponReservation,
   reserveCouponForOrder,
 } from "./coupon-service";
@@ -257,6 +258,7 @@ async function createCheckoutForProvider(input: {
   email: string;
   idempotencyKey: string;
   couponCode?: string;
+  expectedFinalAmountKrw?: number;
   bookingRequest?: CoachingBookingRequest;
   channel?: "app" | "web";
   userId?: number;
@@ -362,6 +364,16 @@ async function createCheckoutForProvider(input: {
       .where(eq(customers.emailHash, emailHash))
       .limit(1);
     let customerId = customerRows[0]?.id;
+    // Lock and calculate before ANY customer/link/grant/order/hold write.
+    const previewCouponCode = await resolveDecemberCheckoutCoupon(tx, { ...input, customerId, email, now: new Date(), readOnly: true });
+    const previewDecember = getDecemberReportOfferByCoupon(previewCouponCode ?? "");
+    const previewCoupon = previewCouponCode ? await loadCouponQuote(tx, {
+      couponCode: previewCouponCode, productId: product.id, customerId, userId: input.userId,
+      listAmountKrw: price.amountKrw, lock: true,
+      ...(previewDecember ? { automaticDecember: { email, preview: true } } : {}),
+    }) : null;
+    const previewFinalAmountKrw = previewCoupon?.finalAmountKrw ?? telephoneOffer?.finalAmountKrw ?? price.amountKrw;
+    if (input.expectedFinalAmountKrw !== undefined && (!Number.isSafeInteger(input.expectedFinalAmountKrw) || input.expectedFinalAmountKrw < 0 || input.expectedFinalAmountKrw !== previewFinalAmountKrw)) throw new Error("CHECKOUT_QUOTE_CHANGED");
     if (!customerId) {
       // 동일 이메일의 첫 checkout 요청이 아주 짧은 간격으로 겹쳐도 emailHash
       // unique 충돌로 주문 생성을 실패시키지 않는다. 기존 고객의 암호화 이메일·계정
@@ -387,8 +399,17 @@ async function createCheckoutForProvider(input: {
       authenticatedEmail: input.authenticatedEmail,
     });
 
-    const resolvedCouponCode = await resolveDecemberCheckoutCoupon(tx, { ...input, email, now: new Date() });
+    const resolvedCouponCode = await resolveDecemberCheckoutCoupon(tx, { ...input, customerId, email, now: new Date() });
     const decemberCoupon = getDecemberReportOfferByCoupon(resolvedCouponCode ?? "");
+    // Revalidate after identity resolution/lock waits, still before order insertion.
+    const finalQuote = resolvedCouponCode ? await loadCouponQuote(tx, {
+      couponCode: resolvedCouponCode, productId: product.id, customerId,
+      userId: decemberCoupon ? input.userId : linkedUserId,
+      listAmountKrw: price.amountKrw, lock: true,
+      ...(decemberCoupon ? { automaticDecember: { email } } : {}),
+    }) : null;
+    const decidedFinalAmountKrw = finalQuote?.finalAmountKrw ?? telephoneOffer?.finalAmountKrw ?? price.amountKrw;
+    if (input.expectedFinalAmountKrw !== undefined && input.expectedFinalAmountKrw !== decidedFinalAmountKrw) throw new Error("CHECKOUT_QUOTE_CHANGED");
     const expiresAt = new Date(Math.min(now.getTime() + ORDER_TIMEOUT_MS, decemberCoupon ? DECEMBER_REPORT_ENDS_AT.getTime() : Infinity));
     const orderInsert = await tx.insert(orders).values({
       orderNumber: newOrderNumber(),
@@ -416,6 +437,7 @@ async function createCheckoutForProvider(input: {
           userId: decemberCoupon ? input.userId : linkedUserId,
           orderId,
           listAmountKrw: price.amountKrw,
+          ...(decemberCoupon ? { automaticDecember: { email } } : {}),
         })
       : null;
     const discountAmountKrw = coupon?.discountAmountKrw ?? telephoneOffer?.discountAmountKrw ?? 0;
@@ -552,6 +574,7 @@ export async function createTestCheckout(input: {
   email: string;
   idempotencyKey: string;
   couponCode?: string;
+  expectedFinalAmountKrw?: number;
   bookingRequest?: CoachingBookingRequest;
   channel?: "app" | "web";
   userId?: number;
@@ -565,6 +588,7 @@ export async function createTossTestCheckout(input: {
   email: string;
   idempotencyKey: string;
   couponCode?: string;
+  expectedFinalAmountKrw?: number;
   bookingRequest?: CoachingBookingRequest;
   channel?: "app" | "web";
   userId?: number;
@@ -580,6 +604,7 @@ export async function createTossLiveCheckout(input: {
   email: string;
   idempotencyKey: string;
   couponCode?: string;
+  expectedFinalAmountKrw?: number;
   bookingRequest?: CoachingBookingRequest;
   channel?: "app" | "web";
   userId?: number;

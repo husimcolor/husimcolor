@@ -34,7 +34,7 @@ import {
 import { isPublicPaidAnalysisEnabled } from "./commerce/release-policy";
 import { previewCoupon } from "./commerce/coupon-service";
 import { claimDecemberReportCoupons, getDecemberReportStatus } from "./commerce/december-report-event-service";
-import { autoDecemberCoupon } from "./commerce/december-report-auto-service";
+import { autoDecemberCoupon, decemberCheckoutQuote } from "./commerce/december-report-auto-service";
 import {
   configureRelationshipSetup,
   consumeEntitlementForAnalysisStart,
@@ -429,6 +429,9 @@ export const appRouter = router({
       ),
     }),
     checkout: router({
+      decemberQuote: publicProcedure
+        .input(z.object({ productCode: z.string().min(1).max(80), email: z.string().trim().email().max(320).optional() }))
+        .mutation(({ ctx, input }) => decemberCheckoutQuote({ ...input, userId: ctx.user?.id })),
       createTest: publicProcedure
         .input(
           z.object({
@@ -474,6 +477,7 @@ export const appRouter = router({
       createTossTest: publicProcedure
         .input(
           z.object({
+            expectedFinalAmountKrw: z.number().int().min(0).max(1_000_000).optional(),
             productCode: z.enum([
               "personal_deep",
               "couple_love_deep",
@@ -516,6 +520,7 @@ export const appRouter = router({
       createTossLive: publicProcedure
         .input(
           z.object({
+            expectedFinalAmountKrw: z.number().int().min(0).max(1_000_000).optional(),
             productCode: z.enum([
               "personal_deep",
               "couple_love_deep",

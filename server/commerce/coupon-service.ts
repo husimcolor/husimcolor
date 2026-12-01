@@ -4,7 +4,7 @@ import { calculateDiscountedAmount, getCommerceProduct } from "../../shared/comm
 import { DECEMBER_REPORT_ENDS_AT, DECEMBER_REPORT_STARTS_AT, getDecemberReportOfferByCoupon } from "../../shared/december-report-event";
 import { getDb } from "../db";
 import { hashCommerceEmail, normalizeCommerceEmail } from "./crypto";
-import { assertDecemberGrant, assertDecemberUserLimit, loadDecemberServerPrice, releaseAbandonedDecemberReservations, rowsFromDecemberExecute } from "./december-report-event-service";
+import { assertDecemberGrant, assertDecemberUserLimit, loadDecemberServerPrice, prepareAutomaticDecemberCustomerCoupon, releaseAbandonedDecemberReservations, rowsFromDecemberExecute } from "./december-report-event-service";
 
 type CouponTransaction = any;
 export type CouponQuote = { couponId: number; code: string; discountType: "fixed" | "percent"; discountValue: number; discountAmountKrw: number; finalAmountKrw: number };
@@ -16,7 +16,7 @@ export function assertCouponCustomerEligibility(input: { assignedCustomerId: num
   if (input.assignedCustomerId !== input.customerId) throw new Error("COUPON_ASSIGNED_TO_ANOTHER_CUSTOMER");
 }
 
-export async function loadCouponQuote(tx: CouponTransaction, input: { couponCode: string; productId: number; customerId?: number; userId?: number | null; listAmountKrw: number; now?: Date; lock?: boolean }): Promise<CouponQuote> {
+export async function loadCouponQuote(tx: CouponTransaction, input: { couponCode: string; productId: number; customerId?: number; userId?: number | null; listAmountKrw: number; now?: Date; lock?: boolean; automaticDecember?: { email: string; preview?: boolean } }): Promise<CouponQuote> {
   const code = normalizeCouponCode(input.couponCode);
   if (!code) throw new Error("COUPON_CODE_REQUIRED");
   const eventOffer = getDecemberReportOfferByCoupon(code);
@@ -40,10 +40,19 @@ export async function loadCouponQuote(tx: CouponTransaction, input: { couponCode
   let listAmountKrw = input.listAmountKrw;
   if (eventOffer) {
     if (coupon.assignedCustomerId != null || coupon.discountType !== eventOffer.discountType || Number(coupon.discountValue) !== eventOffer.discountValue || Number(coupon.maxPerCustomer) !== 1 || startsAt.getTime() !== DECEMBER_REPORT_STARTS_AT.getTime() || endsAt?.getTime() !== DECEMBER_REPORT_ENDS_AT.getTime()) throw new Error("COUPON_DECEMBER_CONFIGURATION_INVALID");
-    await assertDecemberGrant(tx, { couponId: coupon.id, couponCode: code, productCode, userId: input.userId, now, lock: input.lock });
-    listAmountKrw = await loadDecemberServerPrice(tx, input.productId, productCode, now);
-    if (input.lock) await releaseAbandonedDecemberReservations(tx, coupon.id, input.userId!, now);
-    await assertDecemberUserLimit(tx, coupon.id, input.userId!, now, Boolean(input.lock));
+    if (input.automaticDecember) {
+      if (!input.automaticDecember.preview && !input.customerId) throw new Error("COUPON_CUSTOMER_CONTEXT_REQUIRED");
+      const prepared = await prepareAutomaticDecemberCustomerCoupon(tx, { productCode, email: input.automaticDecember.email, customerId: input.customerId, userId: input.userId, now, lock: input.lock });
+      if (prepared.state === "inactive") throw new Error("COUPON_NOT_IN_VALID_PERIOD");
+      if (prepared.state !== "applied") throw new Error("COUPON_CUSTOMER_LIMIT_REACHED");
+      if (input.userId && !input.automaticDecember.preview) await assertDecemberGrant(tx, { couponId: coupon.id, couponCode: code, productCode, userId: input.userId, now, lock: input.lock });
+      listAmountKrw = prepared.listAmountKrw;
+    } else {
+      await assertDecemberGrant(tx, { couponId: coupon.id, couponCode: code, productCode, userId: input.userId, now, lock: input.lock });
+      listAmountKrw = await loadDecemberServerPrice(tx, input.productId, productCode, now);
+      if (input.lock) await releaseAbandonedDecemberReservations(tx, coupon.id, input.userId!, now);
+      await assertDecemberUserLimit(tx, coupon.id, input.userId!, now, Boolean(input.lock));
+    }
   }
   if (listAmountKrw < coupon.minOrderAmountKrw) throw new Error("COUPON_MINIMUM_ORDER_NOT_MET");
   const rules = await tx.select({ productId: couponProductRules.productId }).from(couponProductRules).where(eq(couponProductRules.couponId, coupon.id));
@@ -56,7 +65,7 @@ export async function loadCouponQuote(tx: CouponTransaction, input: { couponCode
       : asCount((await tx.select({ count: sql<number>`count(*)` }).from(couponRedemptions).where(and(eq(couponRedemptions.couponId, coupon.id), activeState)))[0]?.count);
     if (total >= coupon.maxRedemptions) throw new Error("COUPON_REDEMPTION_LIMIT_REACHED");
   }
-  if ((!eventOffer || input.lock) && coupon.maxPerCustomer !== null && input.customerId) {
+  if (!input.automaticDecember && (!eventOffer || input.lock) && coupon.maxPerCustomer !== null && input.customerId) {
     const total = input.lock
       ? rowsFromDecemberExecute<any>(await tx.execute(sql`SELECT id FROM coupon_redemptions WHERE couponId = ${coupon.id} AND customerId = ${input.customerId} AND state IN ('reserved','consumed') FOR UPDATE`)).length
       : asCount((await tx.select({ count: sql<number>`count(*)` }).from(couponRedemptions).where(and(eq(couponRedemptions.couponId, coupon.id), eq(couponRedemptions.customerId, input.customerId), activeState)))[0]?.count);
@@ -82,7 +91,7 @@ export async function previewCoupon(input: { couponCode: string; productCode: st
   return loadCouponQuote(db as any, { couponCode: input.couponCode, productId: productRows[0].id, customerId, userId: input.userId, listAmountKrw: input.listAmountKrw });
 }
 
-export async function reserveCouponForOrder(tx: CouponTransaction, input: { couponCode: string; productId: number; customerId: number; userId?: number | null; orderId: number; listAmountKrw: number }): Promise<CouponQuote> {
+export async function reserveCouponForOrder(tx: CouponTransaction, input: { couponCode: string; productId: number; customerId: number; userId?: number | null; orderId: number; listAmountKrw: number; automaticDecember?: { email: string } }): Promise<CouponQuote> {
   const quote = await loadCouponQuote(tx, { ...input, lock: true });
   await tx.insert(couponRedemptions).values({ couponId: quote.couponId, orderId: input.orderId, customerId: input.customerId, userId: input.userId ?? null, state: "reserved" });
   return quote;

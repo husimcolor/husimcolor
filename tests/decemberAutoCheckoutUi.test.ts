@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import { z } from "zod";
 import { describe, expect, it, vi } from "vitest";
 
 const read = (name: string) => readFileSync(`${process.cwd()}/${name}`, "utf8");
@@ -29,7 +30,7 @@ const products = {
 const offer = { productCode: "personal_deep", couponCode: "DEC2026-PERSONAL", listAmountKrw: 29000, finalAmountKrw: 9900, discountType: "fixed", discountValue: 19100, state: "issued" };
 const quote = { couponId: 1, code: "DEC2026-PERSONAL", discountType: "fixed", discountValue: 19100, discountAmountKrw: 19100, finalAmountKrw: 9900 };
 
-type HarnessOptions = { authenticated?: boolean; state?: "applied" | "used" | "reserved" | "inactive"; active?: boolean; test?: boolean; live?: boolean; publicEnabled?: boolean; autoError?: boolean; grant?: any; delivery?: any; started?: boolean; cards?: any[]; selectedColors?: any[] };
+type HarnessOptions = { product?: keyof typeof products; authenticated?: boolean; state?: "applied" | "used" | "reserved" | "inactive"; active?: boolean; test?: boolean; live?: boolean; publicEnabled?: boolean; autoError?: boolean; grant?: any; delivery?: any; started?: boolean; cards?: any[]; selectedColors?: any[] };
 /** Stateful hook harness: runs the actual UI/effects without browser, backend, DB or SDK. */
 function harness(source = checkoutSource, options: HarnessOptions = {}) {
   let stateIndex = 0;
@@ -61,14 +62,21 @@ function harness(source = checkoutSource, options: HarnessOptions = {}) {
     },
   };
   const query = (data: any) => ({ data, isSuccess: true, isError: false, isLoading: false, isFetching: false, refetch: vi.fn(async () => ({ data })) });
-  const status = query({ active: options.active ?? true, offers: [offer] });
+  const params = { product: options.product ?? "personal_deep" };
+  const status = query({ active: options.active ?? true, startsAt: "2026-12-01T00:00:00+09:00", endsAt: "2027-01-01T00:00:00+09:00", offers: Object.values(products).map((product) => ({ ...offer, productCode: product.code })) });
+  const amounts = (code: keyof typeof products, state = options.state ?? "applied") => {
+    const listAmountKrw = products[code].amountKrw;
+    const finalAmountKrw = state === "applied" ? (code === "personal_deep" ? 9900 : code === "couple_love_deep" ? 23600 : 15600) : listAmountKrw;
+    const discountAmountKrw = listAmountKrw - finalAmountKrw;
+    return { state, listAmountKrw, discountAmountKrw, finalAmountKrw, quote: state === "applied" ? { ...quote, discountAmountKrw, finalAmountKrw } : null };
+  };
   const auto = { mutateAsync: vi.fn(async (input: any) => {
     if (options.autoError) throw new Error("unavailable");
-    return { state: options.state ?? "applied", quote: (options.state ?? "applied") === "applied" ? quote : null };
+    return amounts(input.productCode);
   }), isPending: false };
   const preview = vi.fn(() => query(undefined));
-  const createTest = { mutateAsync: vi.fn(async () => { throw new Error("NO_PAYMENT_ALLOWED_IN_UI_TEST"); }) };
-  const createLive = { mutateAsync: vi.fn(async () => { throw new Error("NO_PAYMENT_ALLOWED_IN_UI_TEST"); }) };
+  const createTest = { mutateAsync: vi.fn<(input: any) => Promise<any>>(async (_input: any) => { throw new Error("NO_PAYMENT_ALLOWED_IN_UI_TEST"); }) };
+  const createLive = { mutateAsync: vi.fn<(input: any) => Promise<any>>(async (_input: any) => { throw new Error("NO_PAYMENT_ALLOWED_IN_UI_TEST"); }) };
   const mutation = { mutateAsync: vi.fn(async () => ({})), mutate: vi.fn() };
   const auth = { isAuthenticated: options.authenticated ?? true, loading: false, user: options.authenticated === false ? null : { id: 12, email: "member@example.com" } };
   const login = vi.fn(() => true);
@@ -79,9 +87,9 @@ function harness(source = checkoutSource, options: HarnessOptions = {}) {
   const getStored = vi.fn(async (key: string) => key === "premiumSelectedCards" ? JSON.stringify(options.cards ?? []) : key === "premiumSelectedColors" ? JSON.stringify(options.selectedColors ?? []) : null);
   const native = Object.fromEntries(["ActivityIndicator", "KeyboardAvoidingView", "Pressable", "ScrollView", "Text", "TextInput", "TouchableOpacity", "View"].map((name) => [name, name]));
   const modules: Record<string, any> = {
-    react, "react/jsx-runtime": { jsx, jsxs: jsx },
+    zod: { z }, react, "react/jsx-runtime": { jsx, jsxs: jsx },
     "react-native": { ...native, Platform: { OS: "web" }, Linking: { openURL: vi.fn() }, StyleSheet: { create: (styles: any) => styles } },
-    "expo-router": { useRouter: () => ({ replace, push, back: vi.fn() }), useLocalSearchParams: () => ({ product: "personal_deep" }) },
+    "expo-router": { useRouter: () => ({ replace, push, back: vi.fn() }), useLocalSearchParams: () => params },
     "react-native-safe-area-context": { useSafeAreaInsets: () => ({ bottom: 0 }) },
     "@/components/screen-container": { ScreenContainer: "ScreenContainer" },
     "@/components/december-event-banner": { formatDecemberKrw: (value: number) => `${value.toLocaleString("ko-KR")}원`, getActiveDecemberOffer: (data: any, code: string) => data?.active ? data.offers.find((item: any) => item.productCode === code) : undefined },
@@ -100,6 +108,7 @@ function harness(source = checkoutSource, options: HarnessOptions = {}) {
         coupons: { decemberStatus: { useQuery: () => status }, autoDecember: { useMutation: () => auto }, preview: { useQuery: preview } },
         entitlement: { consumeForAnalysisStart: { useMutation: () => mutation } },
         checkout: {
+          decemberQuote: { useMutation: () => auto },
           testMode: { useQuery: () => query({ tossTestEnabled: options.test ?? false, tossLiveEnabled: options.live ?? false, paidAnalysisPublicEnabled: options.publicEnabled ?? true }) },
           cardReview: { useQuery: () => query(undefined) },
           createTossTest: { useMutation: () => createTest }, createTossLive: { useMutation: () => createLive },
@@ -111,32 +120,35 @@ function harness(source = checkoutSource, options: HarnessOptions = {}) {
   };
   const module = { exports: {} as any };
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, esModuleInterop: true } });
-  runInNewContext(compiled.outputText, { module, exports: module.exports, require: (name: string) => {
+  const sdkLoad = vi.fn();
+  const timers = new Map<number, () => void>();
+  let nextTimer = 1;
+  runInNewContext(compiled.outputText, { window: { get TossPayments() { sdkLoad(); return undefined; } }, Error, setTimeout: (callback: () => void) => { const id = nextTimer++; timers.set(id, callback); return id; }, clearTimeout: (id: number) => timers.delete(id), module, exports: module.exports, require: (name: string) => {
     if (!(name in modules)) throw new Error(`Unexpected UI dependency ${name}`);
     return modules[name];
   }, crypto: { randomUUID: () => "ui-test" }, Date });
   let tree: any;
-  const settle = async () => {
+  const settle = async (flushTimers = true) => {
     dirty = true;
     for (let attempt = 0; attempt < 12; attempt++) {
       if (dirty) {
         dirty = false; stateIndex = 0; tree = module.exports.default();
         const jobs = queued; queued = []; jobs.forEach((job) => job());
       }
+      if (flushTimers) { const pending = [...timers.values()]; timers.clear(); pending.forEach((run) => run()); }
       await new Promise((resolve) => setTimeout(resolve, 0));
       if (!dirty && !queued.length) break;
     }
     return tree;
   };
-  return { settle, byId: (id: string) => flatten(tree).find((node) => node.props.testID === id)!, rendered: () => text(tree), all: () => flatten(tree), auto, preview, createTest, createLive, login, replace, push, auth, status };
+  return { settle, byId: (id: string) => flatten(tree).find((node) => node.props.testID === id)!, rendered: () => text(tree), all: () => flatten(tree), sdkLoad, auto, amounts, params, preview, createTest, createLive, login, replace, push, auth, status };
 }
 
-describe("12월 자동 적용 checkout 실제 UI mock", () => {
-  it("provider 플래그가 모두 false여도 요약·미연결 이유·완전히 비활성인 최종 버튼을 표시한다", async () => {
-    const ui = harness(checkoutSource, { publicEnabled: false });
+describe("12월 비회원 이메일 checkout 실제 UI mock", () => {
+  it("provider 플래그가 모두 false여도 금액과 미연결 이유·비활성 최종 버튼을 표시한다", async () => {
+    const ui = harness(checkoutSource, { authenticated: false, publicEnabled: false });
     await ui.settle();
     expect(text(ui.byId("checkout-payment-status"))).toContain("결제 연결 안 됨");
-    expect(ui.rendered()).not.toContain("현재 테스트 운영 중");
     expect(text(ui.byId("checkout-amount-summary"))).toContain("정가29,000원할인액19,100원최종 결제금액9,900원");
     const button = ui.byId("checkout-payment-button");
     expect(button.props.disabled).toBe(true);
@@ -150,79 +162,191 @@ describe("12월 자동 적용 checkout 실제 UI mock", () => {
     expect(ui.createLive.mutateAsync).not.toHaveBeenCalled();
   });
 
-  it("로그인 없이 행사 API를 호출하지 않고 해당 상품 checkout 복귀 경로로 로그인한다", async () => {
+  it.each([
+    ["personal_deep", "29,000원", "19,100원", "9,900원"],
+    ["couple_love_deep", "59,000원", "35,400원", "23,600원"],
+    ["parent_child_deep", "39,000원", "23,400원", "15,600원"],
+  ] as const)("로그아웃 %s는 이메일 입력 전부터 정가·할인액·행사가를 표시하고 로그인 CTA가 없다", async (product, list, discount, final) => {
+    const ui = harness(checkoutSource, { authenticated: false, product, test: true });
+    await ui.settle();
+    expect(ui.auto.mutateAsync).toHaveBeenCalledWith({ productCode: product });
+    expect(text(ui.byId("checkout-amount-summary"))).toContain(`정가${list}할인액${discount}최종 결제금액${final}`);
+    expect(ui.rendered()).not.toContain("로그인이 필요");
+    expect(ui.rendered()).not.toContain("카카오");
+    expect(ui.byId("checkout-order-email").props.value).toBe("");
+    expect(ui.byId("checkout-kakao-login")).toBeUndefined();
+    expect(ui.byId("checkout-payment-button").props.disabled).toBe(true);
+    expect(ui.rendered()).toContain("이메일 기준 상품별 1회 · 다른 쿠폰 중복 불가");
+    expect(ui.byId("checkout-other-coupon-toggle")).toBeUndefined();
+    expect(ui.all().filter((node) => node.type === "TextInput")).toHaveLength(1);
+    expect(ui.preview).not.toHaveBeenCalled();
+    expect(ui.login).not.toHaveBeenCalled();
+  });
+
+  it("빈 이메일과 잘못된 이메일은 provider가 열려도 각각 독립적으로 결제를 막는다", async () => {
     const ui = harness(checkoutSource, { authenticated: false, test: true });
     await ui.settle();
-    expect(ui.auto.mutateAsync).not.toHaveBeenCalled();
-    expect(ui.rendered()).toContain("로그인이 필요합니다");
-    expect(ui.rendered()).toContain("자격 회원 행사가 9,900원");
-    expect(ui.byId("checkout-payment-button").props.disabled).toBe(true);
-    expect(ui.all().some((node) => node.type === "TextInput" && node.props.value === "DEC2026-PERSONAL")).toBe(false);
-    ui.byId("checkout-kakao-login").props.onPress();
-    expect(ui.login).toHaveBeenCalledWith("/commerce-checkout?product=personal_deep");
-  });
-
-  it("선택한 한 상품만 자동 적용하고 실제 토스 테스트 플래그가 켜진 때에만 테스트 CTA를 활성화한다", async () => {
-    const ui = harness(checkoutSource, { test: true });
+    expect(text(ui.byId("checkout-payment-disabled-reason"))).toContain("이메일을 입력");
+    ui.byId("checkout-order-email").props.onChangeText("wrong-email");
     await ui.settle();
-    expect(ui.auto.mutateAsync).toHaveBeenCalledWith({ productCode: "personal_deep" });
-    expect(ui.byId("checkout-payment-button").props.disabled).toBe(false);
-    expect(text(ui.byId("checkout-payment-button"))).toBe("9,900원 · 토스 테스트 결제하기");
-    expect(ui.byId("checkout-other-coupon-toggle")).toBeUndefined();
-    expect(ui.rendered()).not.toContain("할인 쿠폰 받기");
-    expect(ui.preview.mock.calls.every((args: any[]) => args[1].enabled === false)).toBe(true);
+    expect(text(ui.byId("checkout-payment-disabled-reason"))).toContain("올바른 이메일 형식");
+    expect(ui.byId("checkout-payment-button").props.disabled).toBe(true);
+    await ui.byId("checkout-payment-button").props.onPress();
     expect(ui.createTest.mutateAsync).not.toHaveBeenCalled();
+    expect(ui.auto.mutateAsync.mock.calls.every(([input]) => !("email" in input))).toBe(true);
   });
 
-  it.each(["used", "inactive"] as const)("%s 응답은 행사 할인을 만들지 않고 정확한 정가와 사유를 표시한다", async (state) => {
-    const ui = harness(checkoutSource, { state, test: true, active: state !== "inactive" });
+  it("이메일을 debounce·정규화하여 mutation으로만 보내고 응답 전에는 낡은 금액으로 결제하지 않는다", async () => {
+    const ui = harness(checkoutSource, { authenticated: false, test: true });
+    await ui.settle();
+    ui.byId("checkout-order-email").props.onChangeText(" FIRST@Example.com ");
+    await ui.settle(false);
+    expect(ui.byId("checkout-payment-button").props.disabled).toBe(true);
+    ui.byId("checkout-order-email").props.onChangeText(" LAST@Example.com ");
+    await ui.settle(false);
+    expect(ui.auto.mutateAsync).toHaveBeenCalledTimes(1);
+    await ui.settle();
+    expect(ui.auto.mutateAsync).toHaveBeenLastCalledWith({ productCode: "personal_deep", email: "last@example.com" });
+    expect(ui.auto.mutateAsync).toHaveBeenCalledTimes(2);
+    expect(ui.byId("checkout-payment-button").props.disabled).toBe(false);
+    expect(ui.rendered()).not.toContain("로그인 후");
+    expect(checkoutSource).not.toContain("coupons.preview.useQuery");
+    expect(checkoutSource).not.toContain("localStorage");
+    expect(checkoutSource).not.toContain("console.");
+    expect(checkoutSource.slice(checkoutSource.indexOf("const baseParams"), checkoutSource.indexOf("await payment.requestPayment"))).not.toContain("email");
+  });
+
+  it.each(["used", "inactive"] as const)("이메일 검증 후 %s는 정가와 사유를 표시한다", async (state) => {
+    const ui = harness(checkoutSource, { authenticated: false, state, test: true, active: state !== "inactive" });
+    await ui.settle();
+    ui.byId("checkout-order-email").props.onChangeText("order@example.com");
     await ui.settle();
     expect(text(ui.byId("checkout-amount-summary"))).toContain("정가29,000원할인액0원최종 결제금액29,000원");
     expect(ui.rendered()).toContain(state === "used" ? "이미 사용했습니다" : "행사 기간이 아닙니다");
     expect(ui.byId("checkout-payment-button").props.disabled).toBe(false);
   });
 
-  it("reserved는 추측 금액으로 재결제하지 않고 기존 주문 확인으로 유도한다", async () => {
-    const ui = harness(checkoutSource, { state: "reserved", test: true });
+  it("reserved는 추측 금액으로 재결제하지 않는다", async () => {
+    const ui = harness(checkoutSource, { authenticated: false, state: "reserved", test: true });
     await ui.settle();
     expect(ui.byId("checkout-payment-button").props.disabled).toBe(true);
     expect(ui.rendered()).toContain("기존 주문 확인 필요");
-    expect(ui.rendered()).toContain("정가 29,000원");
     expect(ui.rendered()).toContain("할인액·최종 금액은 기존 결제 결과 확인 후 확정");
   });
 
-  it("자동 적용 오류나 계정 전환 시 이전 할인 견적으로 결제하지 않는다", async () => {
-    const failed = harness(checkoutSource, { test: true, autoError: true });
-    await failed.settle();
-    expect(failed.byId("checkout-payment-button").props.disabled).toBe(true);
-    expect(failed.byId("checkout-auto-discount-retry")).toBeTruthy();
+  it("자동 적용 오류는 로그인 요구가 아닌 정상 오류·재시도를 표시한다", async () => {
+    const ui = harness(checkoutSource, { authenticated: false, test: true, autoError: true });
+    await ui.settle();
+    expect(ui.byId("checkout-payment-button").props.disabled).toBe(true);
+    expect(ui.byId("checkout-auto-discount-retry")).toBeTruthy();
+    expect(ui.rendered()).toContain("금액 확인 실패");
+    expect(ui.rendered()).not.toContain("로그인");
+  });
+
+  it("계정 전환 또는 상품 변경 시 즉시 이전 견적을 버린다", async () => {
     const ui = harness(checkoutSource, { test: true });
     await ui.settle();
     ui.auth.isAuthenticated = false;
     ui.auth.user = null;
-    await ui.settle();
+    await ui.settle(false);
     expect(ui.byId("checkout-payment-button").props.disabled).toBe(true);
+    await ui.settle();
+    expect(ui.byId("checkout-payment-button").props.disabled).toBe(false);
+    ui.params.product = "couple_love_deep";
+    await ui.settle(false);
+    expect(ui.byId("checkout-payment-button").props.disabled).toBe(true);
+    expect(text(ui.byId("checkout-amount-summary"))).not.toContain("9,900원");
+    await ui.settle();
+    expect(text(ui.byId("checkout-amount-summary"))).toContain("23,600원");
   });
 
-  it("열린 화면에서 서버 active가 종료되면 이전 적용 견적을 버린다", async () => {
+  it("이전 이메일의 늦은 응답은 현재 이메일 견적을 덮어쓰지 않는다", async () => {
+    const ui = harness(checkoutSource, { authenticated: false, test: true });
+    await ui.settle();
+    let resolveOld!: (value: any) => void;
+    ui.auto.mutateAsync.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
+    ui.byId("checkout-order-email").props.onChangeText("old@example.com");
+    await ui.settle();
+    ui.byId("checkout-order-email").props.onChangeText("new@example.com");
+    await ui.settle();
+    resolveOld(ui.amounts("personal_deep", "used"));
+    await ui.settle();
+    expect(text(ui.byId("checkout-amount-summary"))).toContain("9,900원");
+    expect(ui.rendered()).not.toContain("이미 사용했습니다");
+  });
+
+  it("서버 active 종료 시 기존 행사 견적을 버리고 정가를 표시한다", async () => {
     const ui = harness(checkoutSource, { test: true });
     await ui.settle();
     expect(text(ui.byId("checkout-payment-button"))).toContain("9,900원");
     ui.status.data.active = false;
-    ui.auto.mutateAsync.mockResolvedValue({ state: "inactive", quote: null });
+    ui.auto.mutateAsync.mockResolvedValue(ui.amounts("personal_deep", "inactive"));
     await ui.settle();
-    expect(ui.rendered()).not.toContain("자격 회원 행사가");
     expect(text(ui.byId("checkout-payment-button"))).toContain("29,000원");
     expect(checkoutSource).toContain('december.data?.active === true && autoResult?.state === "applied"');
   });
 
-  it("라이브 플래그가 true일 때만 실제 청구 안내와 라이브 CTA를 표시한다", async () => {
+  it("클릭 직전 금액·상태가 바뀌면 요약을 갱신하고 다음 클릭 전에는 주문·SDK를 열지 않는다", async () => {
+    const ui = harness(checkoutSource, { test: true });
+    await ui.settle();
+    ui.auto.mutateAsync.mockResolvedValue(ui.amounts("personal_deep", "used"));
+    await ui.byId("checkout-payment-button").props.onPress();
+    await ui.settle();
+    expect(ui.createTest.mutateAsync).not.toHaveBeenCalled();
+    expect(ui.sdkLoad).not.toHaveBeenCalled();
+    expect(text(ui.byId("checkout-amount-summary"))).toContain("최종 결제금액29,000원");
+    expect(ui.rendered()).toContain("다시 눌러 주세요. 결제창은 열지 않았습니다");
+    expect(ui.byId("checkout-payment-button").props.disabled).toBe(false);
+    await ui.byId("checkout-payment-button").props.onPress();
+    expect(ui.createTest.mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ email: "member@example.com", expectedFinalAmountKrw: 29000 }));
+    expect(ui.createTest.mutateAsync.mock.calls[0][0]).not.toHaveProperty("couponCode");
+  });
+
+  it("동일 상태의 금액만 바뀌어도 주문 생성 전에 멈춘다", async () => {
+    const ui = harness(checkoutSource, { test: true });
+    await ui.settle();
+    ui.auto.mutateAsync.mockResolvedValue({ ...ui.amounts("personal_deep"), finalAmountKrw: 10000, discountAmountKrw: 19000, quote: { ...quote, finalAmountKrw: 10000, discountAmountKrw: 19000 } });
+    await ui.byId("checkout-payment-button").props.onPress();
+    await ui.settle();
+    expect(ui.createTest.mutateAsync).not.toHaveBeenCalled();
+    expect(text(ui.byId("checkout-amount-summary"))).toContain("10,000원");
+  });
+
+  it("주문 생성 서버 mismatch는 fresh quote와 사유를 표시하고 SDK 없이 멈춘다", async () => {
+    const ui = harness(checkoutSource, { test: true });
+    await ui.settle();
+    ui.createTest.mutateAsync.mockImplementationOnce(async () => {
+      ui.auto.mutateAsync.mockResolvedValue(ui.amounts("personal_deep", "used"));
+      throw new Error("CHECKOUT_EXPECTED_AMOUNT_MISMATCH");
+    });
+    await ui.byId("checkout-payment-button").props.onPress();
+    await ui.settle();
+    expect(ui.createTest.mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ expectedFinalAmountKrw: 9900 }));
+    expect(text(ui.byId("checkout-amount-summary"))).toContain("최종 결제금액29,000원");
+    expect(ui.rendered()).toContain("서버에서 할인 상태 또는 결제 금액이 변경");
+    expect(ui.rendered()).toContain("결제창은 열지 않았습니다");
+    expect(ui.sdkLoad).not.toHaveBeenCalled();
+  });
+
+  it("주문 응답 금액이 expected 금액과 다르면 실제 SDK 로드 전에 멈춘다", async () => {
+    const ui = harness(checkoutSource, { test: true });
+    await ui.settle();
+    ui.createTest.mutateAsync.mockResolvedValueOnce({ finalAmountKrw: 29000, status: "pending", tossClientKey: "never-used", orderNumber: "never-used" });
+    await ui.byId("checkout-payment-button").props.onPress();
+    await ui.settle();
+    expect(ui.sdkLoad).not.toHaveBeenCalled();
+    expect(ui.rendered()).toContain("결제창은 열지 않았습니다");
+  });
+
+  it("라이브 플래그에서만 실제 청구 안내와 CTA를 표시하고 expected 금액을 라이브 생성에 보낸다", async () => {
     const ui = harness(checkoutSource, { live: true });
     await ui.settle();
     expect(text(ui.byId("checkout-payment-status"))).toContain("실제 청구가 발생");
     expect(text(ui.byId("checkout-payment-button"))).toContain("9,900원 · 토스페이먼츠 결제하기");
     expect(ui.byId("checkout-payment-button").props.disabled).toBe(false);
-    expect(ui.rendered()).not.toContain("토스 테스트 결제가 연결");
+    await ui.byId("checkout-payment-button").props.onPress();
+    expect(ui.createLive.mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ expectedFinalAmountKrw: 9900 }));
+    expect(ui.createTest.mutateAsync).not.toHaveBeenCalled();
   });
 });
 

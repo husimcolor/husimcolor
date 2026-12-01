@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { couponRedemptions, coupons, decemberReportCouponGrants, orders, paymentTransactions } from "../../drizzle/schema";
+import { couponRedemptions, coupons, customers, decemberReportCouponGrants, orders, paymentTransactions } from "../../drizzle/schema";
 import { getDb } from "../db";
-import { normalizeCommerceEmail } from "./crypto";
+import { hashCommerceEmail, normalizeCommerceEmail } from "./crypto";
 import {
   DECEMBER_REPORT_EVENT_KEY, DECEMBER_REPORT_OFFERS, DECEMBER_REPORT_STARTS_AT, DECEMBER_REPORT_ENDS_AT,
   getDecemberReportOffer, getDecemberReportOfferByCoupon, isDecemberReportEventActive, assertDecemberReportPrice,
@@ -117,10 +117,89 @@ export async function prepareAutomaticDecemberCoupon(tx: any, input: { productCo
   return { state: "applied", couponId: coupon.id, productId: rules[0].productId, couponCode: offer.couponCode };
 }
 
-export async function resolveDecemberCheckoutCoupon(tx: any, input: { productCode: string; couponCode?: string; userId?: number; authenticatedEmail?: string | null; email: string; now: Date }): Promise<string | undefined> {
+/** Server-only automatic checkout context. Never expose this field on a public input. */
+export async function assertDecemberAutomaticCustomer(tx: any, input: { customerId?: number; email: string; lock?: boolean }): Promise<number | undefined> {
+  const email = normalizeCommerceEmail(input.email);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 320) throw new Error("INVALID_CHECKOUT_EMAIL");
+  const emailHash = hashCommerceEmail(email);
+  const rows = input.lock
+    ? rowsFromDecemberExecute<any>(await tx.execute(sql`SELECT id FROM customers WHERE emailHash = ${emailHash} FOR UPDATE`))
+    : await tx.select({ id: customers.id }).from(customers).where(eq(customers.emailHash, emailHash)).limit(1);
+  const customerId = rows[0]?.id;
+  if (input.customerId !== undefined && (!Number.isSafeInteger(input.customerId) || input.customerId <= 0 || customerId !== input.customerId)) throw new Error("COUPON_CUSTOMER_CONTEXT_REQUIRED");
+  return customerId;
+}
+
+function decemberCustomerScope(customerId?: number, userId?: number | null) {
+  // The authenticated user comes only from ctx, not customers.userId or an email owner lookup.
+  return sql`(${customerId ? sql`r.customerId = ${customerId} OR o.customerId = ${customerId}` : sql`FALSE`}${userId ? sql` OR r.userId = ${userId} OR o.userId = ${userId}` : sql``})`;
+}
+
+/** Safe expiry is the sole exception to the conservative reserved/unknown hold. */
+function isAbandonedDecemberRow(row: any, now: Date): boolean {
+  return row.state === "reserved" && ["pending", "expired", "failed", "cancelled"].includes(row.orderStatus) && ["ready", "failed", "cancelled"].includes(row.transactionStatus) && new Date(row.expiresAt).getTime() <= now.getTime();
+}
+
+export async function releaseAbandonedDecemberCustomerReservations(tx: any, couponId: number, customerId: number, userId: number | null | undefined, now: Date): Promise<void> {
+  const scope = decemberCustomerScope(customerId, userId);
+  await tx.execute(sql`UPDATE coupon_redemptions r INNER JOIN orders o ON o.id = r.orderId INNER JOIN payment_transactions p ON p.orderId = o.id SET r.state = 'released', r.releasedAt = ${now} WHERE r.couponId = ${couponId} AND ${scope} AND r.state = 'reserved' AND o.status IN ('pending','expired','failed','cancelled') AND p.status IN ('ready','failed','cancelled') AND o.expiresAt <= ${now}`);
+}
+
+/** No identity creation/link, grant, or ledger writes unless write=true in final checkout. */
+export async function prepareAutomaticDecemberCustomerCoupon(tx: any, input: { productCode: string; email?: string; customerId?: number; userId?: number | null; authenticatedEmail?: string | null; now: Date; lock?: boolean; write?: boolean }): Promise<{ state: "applied" | "used" | "reserved" | "inactive"; couponId: number; productId: number; listAmountKrw: number }> {
+  const offer = getDecemberReportOffer(input.productCode);
+  if (!offer) throw new Error("COUPON_PRODUCT_NOT_ELIGIBLE");
+  const suffix = input.lock ? sql` FOR UPDATE` : sql``;
+  const rows = rowsFromDecemberExecute<any>(await tx.execute(sql`SELECT * FROM coupons WHERE code = ${offer.couponCode}${suffix}`));
+  const coupon = rows[0];
+  if (rows.length !== 1 || !coupon || coupon.status !== "active" || coupon.assignedCustomerId != null || coupon.discountType !== offer.discountType || Number(coupon.discountValue) !== offer.discountValue || Number(coupon.minOrderAmountKrw) !== 0 || coupon.maxRedemptions !== null || Number(coupon.maxPerCustomer) !== 1 || new Date(coupon.startsAt).getTime() !== DECEMBER_REPORT_STARTS_AT.getTime() || new Date(coupon.endsAt).getTime() !== DECEMBER_REPORT_ENDS_AT.getTime()) throw new Error("COUPON_DECEMBER_CONFIGURATION_INVALID");
+  const rules = rowsFromDecemberExecute<any>(await tx.execute(sql`SELECT r.productId, p.code, p.active FROM coupon_product_rules r INNER JOIN products p ON p.id = r.productId WHERE r.couponId = ${coupon.id}${suffix}`));
+  if (rules.length !== 1 || rules[0].code !== offer.productCode || Number(rules[0].active) !== 1) throw new Error("COUPON_DECEMBER_CONFIGURATION_INVALID");
+  const listAmountKrw = await loadDecemberServerPrice(tx, rules[0].productId, offer.productCode, input.now);
+  const result = { couponId: Number(coupon.id), productId: Number(rules[0].productId), listAmountKrw };
+  if (!isDecemberReportEventActive(input.now) || !isDecemberReportEventActive(new Date())) return { ...result, state: "inactive" };
+  // With no email this is campaign guidance only, before checking personal usage.
+  const customerId = input.email === undefined ? undefined : await assertDecemberAutomaticCustomer(tx, { customerId: input.customerId, email: input.email, lock: input.lock });
+  if (input.email !== undefined && (customerId || input.userId)) {
+    if (input.write) {
+      if (!input.lock || !customerId) throw new Error("COUPON_CUSTOMER_CONTEXT_REQUIRED");
+      await releaseAbandonedDecemberCustomerReservations(tx, coupon.id, customerId, input.userId, input.now);
+    }
+    const scope = decemberCustomerScope(customerId, input.userId);
+    const redemptions = rowsFromDecemberExecute<any>(await tx.execute(sql`SELECT r.state, o.status AS orderStatus, p.status AS transactionStatus, o.expiresAt FROM coupon_redemptions r LEFT JOIN orders o ON o.id = r.orderId LEFT JOIN payment_transactions p ON p.orderId = o.id WHERE r.couponId = ${coupon.id} AND ${scope}${suffix}`));
+    if (redemptions.some(row => row.state === "consumed" || ["paid", "refunded"].includes(row.orderStatus) || ["approved", "refunded"].includes(row.transactionStatus))) return { ...result, state: "used" };
+    if (redemptions.some(row => (row.state === "reserved" && !isAbandonedDecemberRow(row, input.now)) || row.orderStatus === "processing" || row.transactionStatus === "processing")) return { ...result, state: "reserved" };
+  }
+  if (input.write && input.userId) {
+    assertDecemberAuthenticatedEmail(input.authenticatedEmail, input.email);
+    await tx.insert(decemberReportCouponGrants).values({ eventKey: DECEMBER_REPORT_EVENT_KEY, userId: input.userId, productCode: offer.productCode, couponId: coupon.id }).onDuplicateKeyUpdate({ set: { eventKey: DECEMBER_REPORT_EVENT_KEY } });
+    await assertDecemberGrant(tx, { couponId: coupon.id, couponCode: offer.couponCode, productCode: offer.productCode, userId: input.userId, now: input.now, lock: true });
+  }
+  return { ...result, state: "applied" };
+}
+
+export async function resolveDecemberCheckoutCoupon(tx: any, input: { productCode: string; couponCode?: string; customerId?: number; readOnly?: boolean; userId?: number; authenticatedEmail?: string | null; email: string; now: Date }): Promise<string | undefined> {
   const requested = input.couponCode?.trim().toUpperCase();
   const explicit = requested && getDecemberReportOfferByCoupon(requested);
   if (requested?.startsWith("DEC2026-") && !explicit) throw new Error("COUPON_DECEMBER_NOT_FOUND");
+  const customerCheckout = input.readOnly || input.customerId !== undefined;
+  if (customerCheckout) {
+    const offer = getDecemberReportOffer(input.productCode);
+    if (explicit && explicit.productCode !== input.productCode) throw new Error("COUPON_PRODUCT_NOT_ELIGIBLE");
+    if (!offer || !isDecemberReportEventActive(input.now)) {
+      if (explicit) throw new Error("COUPON_NOT_IN_VALID_PERIOD");
+      return requested;
+    }
+    const prepared = await prepareAutomaticDecemberCustomerCoupon(tx, { ...input, lock: true, write: !input.readOnly });
+    if (prepared.state === "inactive") {
+      if (explicit) throw new Error("COUPON_NOT_IN_VALID_PERIOD");
+      return requested;
+    }
+    if (prepared.state === "used" && !explicit) return requested;
+    if (prepared.state === "used" || prepared.state === "reserved") throw new Error("COUPON_CUSTOMER_LIMIT_REACHED");
+    if (requested && requested !== offer.couponCode) throw new Error("COUPON_STACKING_NOT_ALLOWED");
+    return offer.couponCode;
+  }
   if (explicit) assertDecemberCouponContext({ ...input, couponCode: requested! });
   const offer = getDecemberReportOffer(input.productCode);
   // Guests, unrelated products and inactive campaigns keep their existing full-price/manual path.
