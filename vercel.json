@@ -84,13 +84,6 @@
       ],
       "includeFiles": "server/assets/HusimPdfKorean.ttf"
     },
-    "api/auth/kakao/_handler.ts": {
-      "maxDuration": 60,
-      "regions": [
-        "icn1"
-      ],
-      "includeFiles": "server/assets/HusimPdfKorean.ttf"
-    },
     "api/auth/kakao/callback.ts": {
       "maxDuration": 60,
       "regions": [
@@ -99,13 +92,6 @@
       "includeFiles": "server/assets/HusimPdfKorean.ttf"
     },
     "api/auth/kakao/login.ts": {
-      "maxDuration": 60,
-      "regions": [
-        "icn1"
-      ],
-      "includeFiles": "server/assets/HusimPdfKorean.ttf"
-    },
-    "api/auth/legacy-admin/_handler.ts": {
       "maxDuration": 60,
       "regions": [
         "icn1"
