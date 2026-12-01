@@ -18,10 +18,6 @@
       "continue": true
     },
     {
-      "src": "/api/auth/kakao/login",
-      "dest": "/review-login.html"
-    },
-    {
       "src": "/api/.*",
       "dest": "/blocked.html",
       "status": 403
