@@ -19,14 +19,13 @@ describe("공개 유료 심화분석 진입", () => {
     );
     expect(relationshipStart).toContain("const paidProductCode");
     expect(relationshipStart).toContain(
-      "const lifecycleParam = tossLiveEnabled",
+      "const lifecycleParam = !tossLiveEnabled && commerceTestMode.data?.tossTestEnabled",
     );
     expect(relationshipStart).toContain("&testLifecycle=toss-test-lifecycle");
   });
 
   it("중간 화면은 테스트 lifecycle을 보존하고 라이브 runtime에서는 일반 결제 URL로 복귀한다", () => {
     const files = [
-      "app/(tabs)/premium-info.tsx",
       "app/(tabs)/premium-select.tsx",
       "app/(tabs)/premium-color-select.tsx",
       "app/(tabs)/couple-info.tsx",
@@ -36,5 +35,6 @@ describe("공개 유료 심화분석 진입", () => {
       expect(read(file)).toContain("testLifecycle=toss-test-lifecycle");
       expect(read(file)).toContain("tossLiveEnabled");
     }
+    expect(read("app/(tabs)/premium-info.tsx")).toContain("if (!grantChecked || !hasStartGrant)");
   });
 });

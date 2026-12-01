@@ -1,4 +1,5 @@
 {
+  "git": { "deploymentEnabled": { "feature/december-auto-discount-20261201": false } },
   "outputDirectory": "dist",
   "crons": [
     {

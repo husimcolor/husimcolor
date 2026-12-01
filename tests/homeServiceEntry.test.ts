@@ -27,7 +27,8 @@ describe("첫 진입 화면의 서비스 선택 UX", () => {
     expect(homeScreen).toContain(
       "router.push({ pathname: '/(tabs)/select', params: { step: '0' } })",
     );
-    expect(homeScreen).toContain("router.push('/(tabs)/premium-info' as any)");
+    expect(homeScreen).toContain("router.push('/(tabs)/commerce-checkout?product=personal_deep' as any)");
+    expect(homeScreen).not.toContain("router.push('/(tabs)/premium-info' as any)");
     expect(homeScreen).toContain("router.push('/(tabs)/couple-start' as any)");
   });
 

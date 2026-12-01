@@ -102,15 +102,11 @@ function pageHarness(options: { authenticated?: boolean; active?: boolean; state
 
 describe("12월 이벤트 UI 계약", () => {
   it("활성 서버 값일 때만 배너를 표시하고 한국어 필수 문구를 실제 Text에 렌더링한다", () => {
-    expect(banner.DecemberEventBanner({ active: false, onPress: vi.fn() })).toBeNull();
-    const press = vi.fn();
-    const tree = banner.DecemberEventBanner({ active: true, onPress: press });
-    for (const copy of ["12월 연말 감사 이벤트", "한 해 동안 애써온 나에게,", "소중한 우리 가족에게,", "마음을 이해하는 시간을 선물하세요.", "개인 심화 리포트 9,900원 파격 특가", "부부·연인 / 부모·자녀 관계 리포트 60% 할인", "12.01 ~ 12.31", "할인 쿠폰 받기"]) {
-      expect(text(tree)).toContain(copy);
-    }
+    expect(banner.DecemberEventBanner({ active: false })).toBeNull();
+    const tree = banner.DecemberEventBanner({ active: true });
+    expect(nodes(tree).filter((node) => node.type === "Text").map(text)).toEqual(["12월 연말 감사 이벤트", "12월 31일까지"]);
     expect(nodes(tree).some((node) => node.type === "Image")).toBe(false);
-    nodes(tree).find((node) => node.props.testID === "december-event-cta")!.props.onPress();
-    expect(press).toHaveBeenCalledOnce();
+    expect(nodes(tree).some((node) => node.type === "Pressable")).toBe(false);
   });
 
   it("기기 시계가 아니라 서버 active와 상품별 응답 금액으로 가격을 결정한다", () => {
@@ -121,7 +117,8 @@ describe("12월 이벤트 UI 계약", () => {
     const priceText = text(banner.DecemberOfferPrice({ offer: customOffer }));
     expect(priceText).toContain("정가 31,000원");
     expect(priceText).toContain("8,700원");
-    expect(priceText).toContain("로그인 쿠폰 적용 시");
+    expect(priceText).toContain("자격 회원 자동 적용");
+    expect(text(banner.DecemberOfferPrice({ offer: offers[1] }))).toContain("60% 할인");
     expect(bannerSource).not.toContain("Date.now(");
     expect(bannerSource).not.toContain("new Date(");
   });
@@ -136,7 +133,8 @@ describe("12월 이벤트 UI 계약", () => {
       expect(source).toContain("trpc.commerce.coupons.decemberStatus.useQuery");
       expect(source).toContain("decemberStatus.data?.active === true");
       expect(source).toContain("<DecemberOfferPrice offer=");
-      expect(source).toContain("december-coupons");
+      expect(source).not.toContain("december-coupons");
+      expect(source).not.toContain("할인 쿠폰 받기");
       expect(source).not.toMatch(/setLanguage\(["']zh["']/);
     }
   });

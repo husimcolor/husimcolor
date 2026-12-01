@@ -72,7 +72,7 @@ describe("Toss card-review checkout screen", () => {
   it("shows the approved analysis service period and public refund-policy link before payment", () => {
     const reviewPresentation = sectionAfter("if (cardReviewMode) {");
     const firstNonReviewBranch = reviewPresentation.indexOf(
-      "if (!paidAnalysisPublicEnabled)",
+      'testID="commerce-checkout-scroll"',
     );
     const onlyReviewPresentation = reviewPresentation.slice(
       0,

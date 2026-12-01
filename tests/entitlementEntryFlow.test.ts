@@ -25,9 +25,9 @@ describe("entitlement-based analysis entry", () => {
     const coupleInfo = read("app/(tabs)/couple-info.tsx");
     expect(premiumInfo).toContain("consumeForAnalysisStart");
     expect(premiumInfo).toContain("removeCommerceStartGrant('personal_deep')");
-    expect(premiumInfo).toContain("const tossPaymentEnabled =");
-    expect(premiumInfo).toContain("commerceTestMode.data?.tossLiveEnabled");
-    expect(premiumInfo).toContain("tossPaymentEnabled && !grant");
+    expect(premiumInfo).toContain("if (!grant)");
+    expect(premiumInfo).toContain("getCommerceAnalysisDelivery('personal_deep')");
+    expect(premiumInfo).toContain("started && delivery");
     expect(premiumInfo).toContain(
       "markCommerceAnalysisStarted('personal_deep')",
     );

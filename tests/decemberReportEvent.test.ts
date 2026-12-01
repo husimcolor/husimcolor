@@ -6,7 +6,7 @@ import { calculateDiscountedAmount } from "../shared/commerce";
 import { MySqlDialect } from "drizzle-orm/mysql-core";
 
 const now = new Date("2026-12-05T00:00:00+09:00");
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 describe("December report event policy (offline only)", () => {
   it.each([
     ["2026-11-30T23:59:59.999+09:00", false], ["2026-12-01T00:00:00+09:00", true],
@@ -36,8 +36,20 @@ describe("December report event policy (offline only)", () => {
     expect(await resolveDecemberCheckoutCoupon(tx, { productCode: "telephone_coaching", email: "guest@example.test", now, couponCode: "OTHER" })).toBe("OTHER");
     expect(tx.select).not.toHaveBeenCalled();
   });
-  it("auto applies a grant, forbids stacking, and requires authenticated checkout email", async () => {
-    const tx = { select: () => { let count = 0; const q: any = { from: () => q, innerJoin: () => { count++; return q; }, where: () => q, limit: async () => count ? [] : [{ id: 1 }] }; return q; } };
+  it("auto issues the selected grant, forbids stacking, and requires authenticated checkout email", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(now);
+    const offer = DECEMBER_REPORT_OFFERS[0];
+    const tx = {
+      execute: async (query: any) => {
+        const text = new MySqlDialect().sqlToQuery(query).sql;
+        if (text.startsWith("SELECT * FROM coupons")) return [[{ id: 1, code: offer.couponCode, status: "active", assignedCustomerId: null, discountType: offer.discountType, discountValue: offer.discountValue, minOrderAmountKrw: 0, maxRedemptions: null, maxPerCustomer: 1, startsAt: new Date("2026-12-01T00:00:00+09:00"), endsAt: new Date("2027-01-01T00:00:00+09:00") }], []];
+        if (text.startsWith("SELECT r.productId")) return [[{ productId: 1, code: offer.productCode, active: true }], []];
+        if (text.startsWith("SELECT id FROM december_report_coupon_grants")) return [[{ id: 1 }], []];
+        if (text.startsWith("UPDATE coupon_redemptions") || text.startsWith("SELECT r.state")) return [[], []];
+        throw new Error(`Unexpected mock SQL ${text}`);
+      },
+      insert: () => ({ values: () => ({ onDuplicateKeyUpdate: async () => {} }) }),
+    };
     const input = { productCode: "personal_deep", userId: 8, email: "owner@example.test", authenticatedEmail: "OWNER@example.test", now };
     expect(await resolveDecemberCheckoutCoupon(tx, input)).toBe("DEC2026-PERSONAL");
     await expect(resolveDecemberCheckoutCoupon(tx, { ...input, couponCode: "OTHER" })).rejects.toThrow("COUPON_STACKING_NOT_ALLOWED");

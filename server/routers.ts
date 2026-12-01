@@ -34,6 +34,7 @@ import {
 import { isPublicPaidAnalysisEnabled } from "./commerce/release-policy";
 import { previewCoupon } from "./commerce/coupon-service";
 import { claimDecemberReportCoupons, getDecemberReportStatus } from "./commerce/december-report-event-service";
+import { autoDecemberCoupon } from "./commerce/december-report-auto-service";
 import {
   configureRelationshipSetup,
   consumeEntitlementForAnalysisStart,
@@ -238,6 +239,9 @@ export const appRouter = router({
     coupons: router({
       decemberStatus: publicProcedure.query(({ ctx }) => getDecemberReportStatus(ctx.user?.id)),
       claimDecember: protectedProcedure.mutation(({ ctx }) => claimDecemberReportCoupons(ctx.user.id)),
+      autoDecember: protectedProcedure
+        .input(z.object({ productCode: z.string().min(1).max(80) }))
+        .mutation(({ ctx, input }) => autoDecemberCoupon({ ...input, userId: ctx.user.id, authenticatedEmail: ctx.user.email })),
       preview: publicProcedure
         .input(
           z.object({

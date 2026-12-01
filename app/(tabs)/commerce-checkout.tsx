@@ -11,8 +11,10 @@ import {
   View,
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ScreenContainer } from "@/components/screen-container";
+import { formatDecemberKrw, getActiveDecemberOffer } from "@/components/december-event-banner";
 import {
   getCommerceProduct,
   isPaidAnalysisProduct,
@@ -29,7 +31,6 @@ import { useAuth } from "@/hooks/use-auth";
 import { startKakaoLogin } from "@/constants/oauth";
 import {
   OPENING_CAMPAIGN_COUPON_CODE,
-  OPENING_CAMPAIGN_DISPLAY_PRICES,
   isOpeningCampaignAvailable,
 } from "@/shared/opening-campaign";
 
@@ -161,10 +162,11 @@ async function loadTossPaymentsScript(): Promise<
 export default function CommerceCheckoutScreen() {
   const router = useRouter();
   const auth = useAuth();
+  const insets = useSafeAreaInsets();
   // Static Expo HTML has no query params; keep the first web render identical.
   const [hydrated, setHydrated] = useState(Platform.OS !== "web");
   useEffect(() => { setHydrated(true); }, []);
-  const december = trpc.commerce.coupons.decemberStatus.useQuery(undefined, { refetchInterval: 15000, refetchOnWindowFocus: true });
+  const december = trpc.commerce.coupons.decemberStatus.useQuery(undefined, { staleTime: 0, refetchOnMount: "always", refetchInterval: 10_000, refetchOnWindowFocus: true });
   const params = useLocalSearchParams<{
     product?: string | string[];
     relationType?: string | string[];
@@ -201,11 +203,26 @@ export default function CommerceCheckoutScreen() {
   const product = productCode ? getCommerceProduct(productCode) : undefined;
   const [email, setEmail] = useState("");
   const [couponCode, setCouponCode] = useState("");
-  const decemberOffer = december.data?.active ? december.data.offers.find((offer) => offer.productCode === productCode) : undefined;
-  const decemberIssued = decemberOffer?.state === "issued";
-  const decemberCode = decemberIssued ? decemberOffer.couponCode : undefined;
+  const [otherCouponOpen, setOtherCouponOpen] = useState(false);
+  const decemberOffer = isPaidAnalysisCode(productCode)
+    ? getActiveDecemberOffer(december.isSuccess ? december.data : undefined, productCode)
+    : undefined;
+  const autoDecember = trpc.commerce.coupons.autoDecember.useMutation();
+  type AutoDecemberResult = Awaited<ReturnType<typeof autoDecember.mutateAsync>>;
+  const [autoResolution, setAutoResolution] = useState<{
+    scope: string;
+    result: AutoDecemberResult;
+  } | null>(null);
+  const [autoErrorScope, setAutoErrorScope] = useState<string | null>(null);
+  const autoScope = `${auth.user?.id ?? "guest"}:${productCode ?? ""}:${december.data?.active ?? "unknown"}:${decemberOffer?.state ?? "none"}`;
+  const autoResult = auth.isAuthenticated && autoResolution?.scope === autoScope ? autoResolution.result : undefined;
+  // A previously applied quote is unusable as soon as the server closes the event.
+  const autoQuote = december.data?.active === true && autoResult?.state === "applied" ? autoResult.quote : null;
+  const autoMutateAsync = autoDecember.mutateAsync;
+  const [autoAttempt, setAutoAttempt] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
+  const [returnedFailureChecked, setReturnedFailureChecked] = useState(false);
   const processedReturn = useRef(false);
   const createTossTestCheckout =
     trpc.commerce.checkout.createTossTest.useMutation();
@@ -252,13 +269,25 @@ export default function CommerceCheckoutScreen() {
   );
   const cardReviewServicePeriod = getCardReviewServicePeriod(productCode);
   const openingCampaignAvailable = isOpeningCampaignAvailable(productCode);
-  const openingCampaignPrice =
-    isPaidAnalysisCode(productCode) && openingCampaignAvailable
-      ? OPENING_CAMPAIGN_DISPLAY_PRICES[productCode]
-      : null;
+  const refetchDecember = december.refetch;
   useEffect(() => {
-    void december.refetch();
-  }, [auth.user?.id]);
+    if (!auth.loading) void refetchDecember();
+    setCouponCode("");
+    setOtherCouponOpen(false);
+    setMessage(null);
+  }, [auth.user?.id, auth.loading, productCode, refetchDecember]);
+  useEffect(() => {
+    if (!hydrated || auth.loading || !auth.isAuthenticated || !isPaidAnalysisCode(productCode) || !december.isSuccess || paymentKey || (failureCode && !returnedFailureChecked) || cardReviewMode) return;
+    let cancelled = false;
+    setAutoResolution(null);
+    setAutoErrorScope(null);
+    void autoMutateAsync({ productCode }).then((result) => {
+      if (!cancelled) setAutoResolution({ scope: autoScope, result });
+    }).catch(() => {
+      if (!cancelled) setAutoErrorScope(autoScope);
+    });
+    return () => { cancelled = true; };
+  }, [hydrated, auth.loading, auth.isAuthenticated, autoScope, december.isSuccess, paymentKey, failureCode, returnedFailureChecked, cardReviewMode, autoMutateAsync, autoAttempt]);
   const productGuide = isPaidAnalysisCode(productCode)
     ? ANALYSIS_PRODUCT_GUIDES[productCode]
     : undefined;
@@ -295,20 +324,18 @@ export default function CommerceCheckoutScreen() {
       .catch(() => undefined);
   }, [productCode, cardReviewMode]);
   useEffect(() => {
-    if (openingCampaignAvailable) {
+    if (openingCampaignAvailable && december.data?.active === false && autoResult?.state === "inactive") {
       setCouponCode((current) => current || OPENING_CAMPAIGN_COUPON_CODE);
     }
-  }, [openingCampaignAvailable]);
+  }, [openingCampaignAvailable, december.data?.active, autoResult?.state]);
   useEffect(() => {
     if (auth.user?.email) setEmail((current) => current || auth.user!.email!);
   }, [auth.user?.email]);
-  useEffect(() => {
-    if (decemberCode) setCouponCode(decemberCode);
-    else if (december.data && !december.data.active) setCouponCode((current) => current.startsWith("DEC2026-") ? "" : current);
-  }, [decemberCode, december.data?.active]);
+  const otherCouponsAllowed = december.data?.active === false && autoResult?.state === "inactive";
+  const manualCouponCode = otherCouponsAllowed && !couponCode.trim().toUpperCase().startsWith("DEC2026-") ? couponCode.trim() : "";
   const couponQuote = trpc.commerce.coupons.preview.useQuery(
     {
-      couponCode: couponCode.trim(),
+      couponCode: manualCouponCode,
       productCode: productCode as
         | "personal_deep"
         | "couple_love_deep"
@@ -319,14 +346,35 @@ export default function CommerceCheckoutScreen() {
     {
       enabled: Boolean(
         isPaidAnalysisCode(productCode) &&
-        couponCode.trim() &&
+        auth.isAuthenticated && manualCouponCode &&
         product?.amountKrw,
       ),
     },
   );
-  const displayedFinalAmountKrw = couponCode.trim() && couponQuote.isSuccess
-    ? couponQuote.data.finalAmountKrw
-    : product?.amountKrw ?? 0;
+  const effectiveQuote = autoQuote ?? (manualCouponCode && couponQuote.isSuccess ? couponQuote.data : null);
+  const effectiveCouponCode = effectiveQuote?.code;
+  const displayedFinalAmountKrw = effectiveQuote?.finalAmountKrw ?? product?.amountKrw ?? 0;
+  const quoteReady = Boolean(auth.isAuthenticated && autoResult && (autoResult.state !== "applied" || autoQuote) && !paymentKey && (!failureCode || returnedFailureChecked) && !autoDecember.isPending && !(manualCouponCode && (!couponQuote.isSuccess || couponQuote.isFetching)));
+  const paymentDisabledReason = processing
+    ? "결제 결과를 확인하고 있습니다. 다시 결제하지 마세요."
+    : testMode.isLoading ? "결제 연결 상태를 확인하고 있습니다."
+    : !tossPaymentEnabled ? "결제 연결이 꺼져 있어 결제를 진행할 수 없습니다. 실제 청구와 이용권 발급은 발생하지 않습니다."
+    : !paidAnalysisPublicEnabled ? "이 상품은 결제 오픈 준비 중입니다."
+    : auth.loading ? "로그인 상태를 확인하고 있습니다."
+    : !auth.isAuthenticated ? "로그인이 필요합니다. 카카오 로그인 후 이 상품의 자동 할인 자격과 최종 금액을 확인해 주세요."
+    : december.isError ? "이벤트 기간을 확인하지 못했습니다. 다시 확인해 주세요."
+    : autoErrorScope === autoScope ? "자동 할인 자격을 확인하지 못했습니다. 다시 확인해 주세요."
+    : autoResult?.state === "reserved" ? "이 상품의 쿠폰이 기존 주문에 예약되어 있습니다. 마이페이지에서 기존 결제 결과를 먼저 확인해 주세요."
+    : !quoteReady || december.isLoading ? "자동 할인 자격과 결제 금액을 확인하고 있습니다."
+    : Platform.OS !== "web" ? "토스 결제창은 웹앱에서 이용해 주세요."
+    : null;
+  const summaryAmountKnown = quoteReady && autoResult?.state !== "reserved";
+  const checkoutScrollStyle = [styles.scroll, { paddingBottom: Math.max(insets.bottom, 24) + 64 }];
+  const handleCheckoutLogin = () => {
+    if (!startKakaoLogin(`/commerce-checkout?product=${productCode}${channel === "web" ? "&channel=web" : ""}`)) {
+      setMessage("카카오 로그인은 휴심컬러 웹앱에서 이용해 주세요.");
+    }
+  };
 
   const moveToAnalysis = async (grant: {
     productCode: CommerceProductCode;
@@ -420,6 +468,7 @@ export default function CommerceCheckoutScreen() {
             : "payment_failed",
           orderNumber,
         );
+        setReturnedFailureChecked(true);
         setMessage(
           result.status === "cancelled"
             ? "결제가 취소되었습니다. 사용 예약된 쿠폰이 있었다면 다시 사용할 수 있습니다."
@@ -431,7 +480,10 @@ export default function CommerceCheckoutScreen() {
           "결제 결과를 확인하지 못했습니다. 동일 결제를 다시 요청하지 말고 관리자에게 주문번호를 알려 주세요.",
         ),
       )
-      .finally(() => setProcessing(false));
+      .finally(() => {
+        setProcessing(false);
+        void refetchDecember();
+      });
   }, [
     cardReviewMode,
     callbackPaymentMode,
@@ -444,8 +496,8 @@ export default function CommerceCheckoutScreen() {
 
   const requestPayment = async () => {
     if (!isPaidAnalysisCode(productCode) || !product) return;
-    if (couponCode.trim() && (!couponQuote.isSuccess || couponQuote.isFetching)) {
-      setMessage("쿠폰 적용 금액을 확인한 뒤 다시 시도해 주세요.");
+    if (paymentDisabledReason) {
+      setMessage(paymentDisabledReason);
       return;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
@@ -460,12 +512,19 @@ export default function CommerceCheckoutScreen() {
     setMessage(null);
     let funnelOrderNumber: string | null = null;
     try {
+      // No code entry or claim step: only this account/product is resolved again.
+      const freshAuto = await autoMutateAsync({ productCode });
+      setAutoResolution({ scope: autoScope, result: freshAuto });
+      const freshQuote = freshAuto.state === "applied" ? freshAuto.quote : null;
+      if (freshAuto.state === "reserved" || (freshAuto.state === "applied" && !freshQuote) || freshAuto.state !== autoResult?.state || freshQuote?.code !== autoQuote?.code || (freshQuote && freshQuote.finalAmountKrw !== displayedFinalAmountKrw)) {
+        throw new Error("CHECKOUT_QUOTE_CHANGED");
+      }
       const paymentMode = tossLiveEnabled ? "live" : "test";
       const checkoutInput = {
         productCode,
         email: email.trim(),
         idempotencyKey: getIdempotencyKey(),
-        couponCode: couponCode.trim() || undefined,
+        couponCode: freshQuote?.code ?? effectiveCouponCode,
         channel,
       };
       const checkout =
@@ -474,7 +533,7 @@ export default function CommerceCheckoutScreen() {
           : await createTossTestCheckout.mutateAsync(checkoutInput);
       if (checkout.finalAmountKrw !== displayedFinalAmountKrw) {
         await december.refetch();
-        await couponQuote.refetch();
+        if (manualCouponCode) await couponQuote.refetch();
         throw new Error("CHECKOUT_QUOTE_CHANGED");
       }
       if (checkout.status === "paid") {
@@ -519,9 +578,11 @@ export default function CommerceCheckoutScreen() {
         error instanceof Error && error.message === "CHECKOUT_QUOTE_CHANGED"
           ? "쿠폰 상태 또는 결제 금액이 변경되었습니다. 금액을 다시 확인해 주세요. 결제창은 열지 않았습니다."
           : error instanceof Error && error.message.includes("COUPON")
-          ? "쿠폰을 적용할 수 없습니다. 코드와 조건을 확인해 주세요."
+          ? "자동 할인 자격 또는 쿠폰 상태가 변경되었습니다. 금액을 다시 확인해 주세요."
           : "결제를 준비하지 못했습니다. 잠시 후 다시 시도해 주세요.",
       );
+      void refetchDecember();
+      setAutoAttempt((attempt) => attempt + 1);
     } finally {
       setProcessing(false);
     }
@@ -646,7 +707,7 @@ export default function CommerceCheckoutScreen() {
     }
     return (
       <ScreenContainer edges={["top", "left", "right"]}>
-        <ScrollView contentContainerStyle={styles.scroll}>
+        <ScrollView contentContainerStyle={checkoutScrollStyle}>
           <Text style={styles.eyebrow}>TOSS PAYMENTS CARD REVIEW</Text>
           <Text style={styles.title}>{cardReview.data.productName}</Text>
           <Text style={styles.price}>
@@ -693,56 +754,44 @@ export default function CommerceCheckoutScreen() {
     );
   }
 
-  if (!paidAnalysisPublicEnabled) {
-    return (
-      <ScreenContainer>
-        <View style={styles.center}>
-          <Text style={styles.message}>이 상품은 정식 오픈 준비중입니다.</Text>
-          <Pressable
-            onPress={() => router.replace("/(tabs)/index" as any)}
-            style={styles.back}
-          >
-            <Text style={styles.backText}>홈으로 돌아가기</Text>
-          </Pressable>
-        </View>
-      </ScreenContainer>
-    );
-  }
-
   return (
     <ScreenContainer edges={["top", "left", "right"]}>
       <ScrollView
-        contentContainerStyle={styles.scroll}
+        testID="commerce-checkout-scroll"
+        contentContainerStyle={checkoutScrollStyle}
         keyboardShouldPersistTaps="handled"
       >
-        <Text style={styles.eyebrow}>
-          {tossLiveEnabled ? "휴심컬러 안전 결제" : "휴심컬러 테스트 결제"}
-        </Text>
+        <Text style={styles.eyebrow}>결제금액 확인</Text>
         <Text style={styles.title}>{product.name}</Text>
-        {couponCode.trim() && couponQuote.isSuccess && couponQuote.data.discountAmountKrw > 0 ? (
-          <View style={styles.priceGroup}>
-            <Text style={styles.regularPrice}>정가 {product.amountKrw?.toLocaleString()}원</Text>
-            <Text style={styles.discountPrice}>{displayedFinalAmountKrw.toLocaleString()}원</Text>
-          </View>
-        ) : openingCampaignPrice ? (
-          <View style={styles.priceGroup}>
-            <Text style={styles.regularPrice}>
-              정가 {openingCampaignPrice.listAmountKrw.toLocaleString()}원
-            </Text>
-            <Text style={styles.discountPrice}>
-              → {openingCampaignPrice.finalAmountKrw.toLocaleString()}원
-            </Text>
-          </View>
-        ) : (
-          <Text style={styles.price}>
-            {product.amountKrw?.toLocaleString()}원
+        <View style={styles.statusCard} testID="checkout-payment-status" accessibilityLiveRegion="polite">
+          <Text style={styles.servicePeriodTitle}>{testMode.isLoading ? "결제 연결 확인 중" : !tossPaymentEnabled ? "결제 연결 안 됨" : !paidAnalysisPublicEnabled ? "결제 오픈 준비 중" : tossLiveEnabled ? "토스페이먼츠 실제 결제" : "토스 테스트 결제"}</Text>
+          <Text style={styles.servicePeriodText}>
+            {testMode.isLoading ? "연결 상태 확인 전에는 결제할 수 없습니다."
+              : !tossPaymentEnabled ? "현재 결제 서비스가 연결되어 있지 않습니다. 금액 안내만 확인할 수 있으며 실제 청구와 이용권 발급은 발생하지 않습니다."
+              : !paidAnalysisPublicEnabled ? "결제는 아직 열리지 않았습니다. 아래에서 금액과 이용 절차를 확인할 수 있습니다."
+              : tossLiveEnabled ? "결제 승인 시 실제 청구가 발생합니다. 승인된 주문에만 검사 이용권이 발급됩니다."
+              : "토스 테스트 결제가 연결되어 있습니다. 테스트 결제이며 실제 청구는 발생하지 않습니다."}
           </Text>
-        )}
-        <Text style={styles.notice}>
-          {tossLiveEnabled
-            ? "토스페이먼츠 라이브 결제입니다. 결제 승인 시 실제 청구가 발생하며, 승인된 주문에만 검사 이용권이 발급됩니다."
-            : "현재 테스트 운영 중입니다. Toss 테스트키로만 동작하며 실제 청구는 발생하지 않습니다."}
-        </Text>
+          <Text style={styles.servicePeriodText}>결제 승인 확인 후에만 나이·프로필 또는 두 사람의 관계·역할을 입력합니다.</Text>
+        </View>
+        <View style={styles.summaryCard} testID="checkout-amount-summary" accessibilityLiveRegion="polite">
+          <Text style={styles.productGuideTitle}>{summaryAmountKnown ? "최종 결제금액" : "결제 전 금액 안내"}</Text>
+          <View style={styles.summaryRow}><Text style={styles.summaryLabel}>정가</Text><Text style={styles.summaryValue}>{formatDecemberKrw(product.amountKrw ?? 0)}</Text></View>
+          <View style={styles.summaryRow}><Text style={styles.summaryLabel}>할인액</Text><Text style={styles.summaryValue}>{summaryAmountKnown ? formatDecemberKrw(effectiveQuote?.discountAmountKrw ?? 0) : "자격 확인 후 확정"}</Text></View>
+          <View style={styles.summaryRow}><Text style={styles.summaryLabel}>최종 결제금액</Text><Text style={styles.summaryFinal}>{summaryAmountKnown ? formatDecemberKrw(displayedFinalAmountKrw) : autoResult?.state === "reserved" ? "기존 주문 확인 필요" : "로그인·자격 확인 후 확정"}</Text></View>
+          {!summaryAmountKnown && !autoResult && decemberOffer ? <Text style={styles.openingCampaignPrompt}>자격 회원 행사가 {formatDecemberKrw(decemberOffer.finalAmountKrw)} · 정가 대비 {formatDecemberKrw(decemberOffer.listAmountKrw - decemberOffer.finalAmountKrw)} 할인. 로그인 후 해당 상품의 자격을 확인합니다.</Text> : null}
+          {autoResult?.state === "applied" && autoQuote ? <Text style={styles.openingCampaignText}>12월 행사 자동 적용 · 다른 쿠폰과 중복 적용되지 않습니다.</Text> : null}
+          {autoResult?.state === "used" ? <Text style={styles.openingCampaignPrompt}>이 상품의 12월 할인은 이미 사용했습니다. 재발급되지 않으며 이번 주문은 정가 {formatDecemberKrw(product.amountKrw ?? 0)}입니다. 기존 이용권·결과는 마이페이지에서 확인할 수 있습니다.</Text> : null}
+          {autoResult?.state === "reserved" ? <Text style={styles.couponError}>기존 주문에서 이 상품의 할인이 예약되어 있습니다. 새 결제는 중복 진행하지 않습니다. 정가 {formatDecemberKrw(product.amountKrw ?? 0)}이며, 새 주문의 할인액·최종 금액은 기존 결제 결과 확인 후 확정됩니다.</Text> : null}
+          {autoResult?.state === "inactive" ? <Text style={styles.openingCampaignPrompt}>{december.data?.active ? "이 상품은 행사 자동 적용 대상이 아닙니다." : "12월 행사 기간이 아닙니다."} 행사 할인 0원 · 정가 적용{manualCouponCode ? " (별도 쿠폰 적용 금액은 위 요약 참조)" : ""}.</Text> : null}
+        </View>
+        {!auth.loading && !auth.isAuthenticated ? <View style={styles.statusCard} testID="checkout-login-required">
+          <Text style={styles.servicePeriodTitle}>로그인이 필요합니다</Text>
+          <Text style={styles.servicePeriodText}>별도 쿠폰 받기나 코드 입력 없이, 로그인 후 선택한 상품의 할인 자격을 자동 확인합니다.</Text>
+          <Pressable onPress={handleCheckoutLogin} accessibilityRole="button" testID="checkout-kakao-login" style={styles.loginButton}><Text style={styles.loginButtonText}>카카오 로그인 후 금액 확인</Text></Pressable>
+        </View> : null}
+        {auth.isAuthenticated && (autoErrorScope === autoScope || december.isError) ? <Pressable testID="checkout-auto-discount-retry" accessibilityRole="button" onPress={() => { void refetchDecember(); setAutoAttempt((attempt) => attempt + 1); }}><Text style={styles.policyLink}>자동 할인 자격 다시 확인</Text></Pressable> : null}
+        {autoResult?.state === "reserved" || autoResult?.state === "used" ? <Pressable onPress={() => router.push("/my-page" as any)} accessibilityRole="link"><Text style={styles.policyLink}>기존 주문·이용권·결과 확인</Text></Pressable> : null}
         {productGuide ? (
           <View style={styles.productGuideCard}>
             <Text style={styles.productGuideTitle}>
@@ -782,16 +831,8 @@ export default function CommerceCheckoutScreen() {
           placeholder="name@example.com"
           placeholderTextColor="#94887C"
         />
-        <Text style={styles.label}>
-          쿠폰 코드 <Text style={styles.optional}>(선택)</Text>
-        </Text>
-        {decemberOffer && <View style={styles.openingCampaignCard}>
-          <Text style={styles.openingCampaignTitle}>12월 연말 감사 이벤트</Text>
-          <Text style={styles.openingCampaignText}>{decemberIssued ? "상품 전용 쿠폰 자동 적용 · 계정당 상품별 1회" : decemberOffer.state === "used" ? "이 상품의 이벤트 쿠폰을 이미 사용했습니다." : decemberOffer.state === "reserved" ? "진행 중인 주문에 쿠폰이 예약돼 있습니다. 기존 결제 결과를 먼저 확인해 주세요." : "로그인 후 할인 쿠폰을 받으면 이 상품에 자동 적용됩니다."}</Text>
-          <Text style={styles.openingCampaignPrompt}>다른 쿠폰과 중복 불가 · 12월 31일 종료 · 이벤트 기간 내 결제 완료</Text>
-          {!decemberIssued && decemberOffer.state === "available" && <Pressable onPress={() => auth.isAuthenticated ? router.push("/(tabs)/december-coupons" as any) : startKakaoLogin(`/commerce-checkout?product=${productCode}`)} accessibilityRole="button"><Text style={styles.policyLink}>{auth.isAuthenticated ? "할인 쿠폰 받기" : "로그인하고 쿠폰 받기"}</Text></Pressable>}
-        </View>}
-        {openingCampaignAvailable && (
+        {decemberOffer ? <Text style={styles.emailHelp}>12월 31일까지 (한국시간) · 계정당 상품별 1회 · 행사 기간 내 결제 완료 · 다른 쿠폰 중복 불가</Text> : null}
+        {openingCampaignAvailable && otherCouponsAllowed && (
           <View style={styles.openingCampaignCard}>
             <Text style={styles.openingCampaignTitle}>오픈 기념 20% 할인</Text>
             <Text style={styles.openingCampaignDeadline}>10월 30일까지</Text>
@@ -801,52 +842,49 @@ export default function CommerceCheckoutScreen() {
             <Text style={styles.openingCampaignPrompt}>오프라인 코칭 제외</Text>
           </View>
         )}
-        <TextInput
-          style={styles.input}
-          value={couponCode}
-          editable={!decemberIssued}
-          onChangeText={(value) => {
-            setCouponCode(value);
-            setMessage(null);
-          }}
-          autoCapitalize="characters"
-          placeholder="쿠폰 코드를 입력하세요"
-          placeholderTextColor="#94887C"
-        />
-        {couponCode.trim() && couponQuote.isSuccess && couponQuote.data && (
-          <View style={styles.couponQuote}>
-            <Text style={styles.couponQuoteTitle}>쿠폰이 적용되었습니다</Text>
-            <Text style={styles.couponQuoteText}>
-              정가 {product.amountKrw?.toLocaleString()}원 → 할인{" "}
-              {couponQuote.data.discountAmountKrw.toLocaleString()}원 → 결제
-              예정 {couponQuote.data.finalAmountKrw.toLocaleString()}원
-            </Text>
-          </View>
-        )}
-        {couponQuote.isError && couponCode.trim() ? (
+        {otherCouponsAllowed ? <View>
+          <Pressable onPress={() => setOtherCouponOpen((open) => !open)} accessibilityRole="button" accessibilityState={{ expanded: otherCouponOpen }} testID="checkout-other-coupon-toggle"><Text style={styles.policyLink}>별도 쿠폰 {otherCouponOpen ? "접기" : "펼치기"}</Text></Pressable>
+          {otherCouponOpen ? <>
+            <Text style={styles.emailHelp}>12월 행사 외 기존 쿠폰만 사용할 수 있습니다. 중복 적용되지 않습니다.</Text>
+            <TextInput style={styles.input} testID="checkout-other-coupon-input" value={couponCode} onChangeText={(value) => { setCouponCode(value); setMessage(null); }} autoCapitalize="characters" placeholder="별도 쿠폰 코드" placeholderTextColor="#94887C" />
+          </> : null}
+        </View> : null}
+        {otherCouponOpen && couponCode.trim().toUpperCase().startsWith("DEC2026-") ? <Text style={styles.couponError}>12월 행사는 코드 입력 없이 자동 적용됩니다. 행사 코드는 수동 입력할 수 없습니다.</Text> : null}
+        {couponQuote.isError && manualCouponCode ? (
           <Text style={styles.couponError}>
-            쿠폰을 적용할 수 없습니다. 코드와 조건을 확인해 주세요.
+            별도 쿠폰을 적용할 수 없습니다. 코드를 지우거나 조건을 확인해 주세요.
           </Text>
         ) : null}
         {message ? <Text style={styles.error}>{message}</Text> : null}
+        {paymentDisabledReason ? <Text style={styles.disabledReason} testID="checkout-payment-disabled-reason" accessibilityLiveRegion="polite">{paymentDisabledReason}</Text> : null}
         <Pressable
-          disabled={processing || testMode.isLoading || december.isLoading || !tossPaymentEnabled || Boolean(couponCode.trim() && (!couponQuote.isSuccess || couponQuote.isFetching))}
+          testID="checkout-payment-button"
+          accessibilityRole="button"
+          accessibilityState={{ disabled: Boolean(paymentDisabledReason), busy: processing }}
+          accessibilityHint={paymentDisabledReason ?? "표시된 최종 결제금액으로 토스 결제창을 엽니다."}
+          disabled={Boolean(paymentDisabledReason)}
           onPress={requestPayment}
           style={({ pressed }) => [
             styles.button,
-            (processing || !tossPaymentEnabled) && styles.buttonDisabled,
-            pressed && !processing && { opacity: 0.86 },
+            Boolean(paymentDisabledReason) && styles.buttonDisabled,
+            pressed && !paymentDisabledReason && { opacity: 0.86 },
           ]}
         >
           {processing ? (
             <ActivityIndicator color="#FFF" />
           ) : (
             <Text style={styles.buttonText}>
-              {tossLiveEnabled
+              {testMode.isLoading ? "결제 연결 확인 중"
+                : !tossPaymentEnabled ? "결제 연결 안 됨"
+                : !paidAnalysisPublicEnabled ? "결제 오픈 준비 중"
+                : !auth.isAuthenticated ? "로그인 후 결제금액 확인"
+                : autoResult?.state === "reserved" ? "기존 결제 결과 확인 필요"
+                : !quoteReady ? "할인·금액 확인 중"
+                : tossLiveEnabled
                 ? `${displayedFinalAmountKrw.toLocaleString()}원 · 토스페이먼츠 결제하기`
                 : tossTestEnabled
-                  ? "토스 테스트 결제 진행"
-                  : "결제 준비 중"}
+                  ? `${displayedFinalAmountKrw.toLocaleString()}원 · 토스 테스트 결제하기`
+                  : "결제 연결 안 됨"}
             </Text>
           )}
         </Pressable>
@@ -860,6 +898,15 @@ export default function CommerceCheckoutScreen() {
 
 const styles = StyleSheet.create({
   scroll: { flexGrow: 1, padding: 24, backgroundColor: "#F8F3EA" },
+  statusCard: { backgroundColor: "#EFF6EE", borderColor: "#B4CCB3", borderWidth: 1, borderRadius: 14, padding: 14, marginTop: 14, marginBottom: 14, gap: 4 },
+  summaryCard: { backgroundColor: "#FFFDF9", borderColor: "#D9C7AE", borderWidth: 1, borderRadius: 14, padding: 16, marginBottom: 16, gap: 12 },
+  summaryRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  summaryLabel: { color: "#66594E", fontSize: 13, lineHeight: 20 },
+  summaryValue: { color: "#3C312A", fontSize: 15, lineHeight: 22, fontWeight: "700" },
+  summaryFinal: { color: "#705330", fontSize: 18, lineHeight: 26, fontWeight: "900", flexShrink: 1 },
+  loginButton: { backgroundColor: "#FEE500", borderRadius: 12, minHeight: 48, paddingHorizontal: 12, paddingVertical: 12, alignItems: "center", justifyContent: "center", marginTop: 8 },
+  loginButtonText: { color: "#3B3422", fontSize: 14, lineHeight: 21, fontWeight: "800", textAlign: "center" },
+  disabledReason: { color: "#6D6258", fontSize: 13, lineHeight: 20, marginTop: 18, marginBottom: 8 },
   center: {
     flex: 1,
     padding: 24,
@@ -1021,11 +1068,13 @@ const styles = StyleSheet.create({
     backgroundColor: "#8BAF8B",
     alignItems: "center",
     borderRadius: 14,
+    minHeight: 56,
+    paddingHorizontal: 16,
     paddingVertical: 17,
     marginTop: 10,
   },
   buttonDisabled: { backgroundColor: "#B9B0A6" },
-  buttonText: { color: "#FFF", fontSize: 16, fontWeight: "800" },
+  buttonText: { color: "#FFF", fontSize: 16, lineHeight: 24, fontWeight: "800", textAlign: "center" },
   back: { alignItems: "center", paddingVertical: 18 },
   backText: { color: "#796B5D", fontSize: 14, fontWeight: "600" },
   message: { color: "#5C4B3E", fontSize: 16, textAlign: "center" },

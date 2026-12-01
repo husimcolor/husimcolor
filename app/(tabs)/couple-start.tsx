@@ -129,9 +129,9 @@ export default function CoupleStartScreen() {
       !paidAnalysisPublicEnabled && tossCardReviewEnabled
         ? "&review=toss-card-review"
         : "";
-    const lifecycleParam = tossLiveEnabled
-      ? ""
-      : "&testLifecycle=toss-test-lifecycle";
+    const lifecycleParam = !tossLiveEnabled && commerceTestMode.data?.tossTestEnabled
+      ? "&testLifecycle=toss-test-lifecycle"
+      : "";
     router.push(
       `/(tabs)/commerce-checkout?product=${paidProductCode}${lifecycleParam}${reviewParam}` as any,
     );
@@ -181,6 +181,7 @@ export default function CoupleStartScreen() {
         contentContainerStyle={[
           styles.scroll,
           topPad > 0 && { paddingTop: topPad },
+          { paddingBottom: Math.max(insets.bottom, 24) + 40 },
         ]}
         showsVerticalScrollIndicator={false}
       >
@@ -208,7 +209,6 @@ export default function CoupleStartScreen() {
           <View style={styles.eventBannerWrap}>
             <DecemberEventBanner
               active={decemberActive}
-              onPress={() => router.push("/(tabs)/december-coupons" as any)}
             />
           </View>
 

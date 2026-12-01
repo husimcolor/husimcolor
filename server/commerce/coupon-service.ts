@@ -16,7 +16,7 @@ export function assertCouponCustomerEligibility(input: { assignedCustomerId: num
   if (input.assignedCustomerId !== input.customerId) throw new Error("COUPON_ASSIGNED_TO_ANOTHER_CUSTOMER");
 }
 
-async function loadCouponQuote(tx: CouponTransaction, input: { couponCode: string; productId: number; customerId?: number; userId?: number | null; listAmountKrw: number; now?: Date; lock?: boolean }): Promise<CouponQuote> {
+export async function loadCouponQuote(tx: CouponTransaction, input: { couponCode: string; productId: number; customerId?: number; userId?: number | null; listAmountKrw: number; now?: Date; lock?: boolean }): Promise<CouponQuote> {
   const code = normalizeCouponCode(input.couponCode);
   if (!code) throw new Error("COUPON_CODE_REQUIRED");
   const eventOffer = getDecemberReportOfferByCoupon(code);

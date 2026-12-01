@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -11,12 +12,13 @@ import {
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
 import { ScreenContainer } from '@/components/screen-container';
 import { useColors } from '@/hooks/use-colors';
 import { getTrialStatus, startTrial } from '@/lib/trialUtils';
-import { getCommerceStartGrant, markCommerceAnalysisStarted, removeCommerceStartGrant, saveCommerceAnalysisDelivery } from '@/lib/commerce-access';
+import { getCommerceStartGrant, getCommerceAnalysisDelivery, hasCommerceAnalysisStarted, markCommerceAnalysisStarted, removeCommerceStartGrant, saveCommerceAnalysisDelivery } from '@/lib/commerce-access';
 import { trpc } from '@/lib/trpc';
 
 const JOB_OPTIONS = [
@@ -31,6 +33,7 @@ const CONCERN_OPTIONS = [
 
 export default function PremiumInfoScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const colors = useColors();
   const [profileAge, setProfileAge] = useState('');
   const [profileJob, setProfileJob] = useState('');
@@ -40,9 +43,7 @@ export default function PremiumInfoScreen() {
   const [hasStartGrant, setHasStartGrant] = useState(false);
   const [grantChecked, setGrantChecked] = useState(false);
   const consumeEntitlement = trpc.commerce.entitlement.consumeForAnalysisStart.useMutation();
-  const commerceTestMode = trpc.commerce.checkout.testMode.useQuery();
-  const paidAnalysisPublicEnabled = commerceTestMode.data?.paidAnalysisPublicEnabled ?? false;
-  const paidAnalysisPreparing = !commerceTestMode.isLoading && !paidAnalysisPublicEnabled;
+  const [starting, setStarting] = useState(false);
 
   useEffect(() => {
     const loadProfile = async () => {
@@ -59,7 +60,21 @@ export default function PremiumInfoScreen() {
 
   useEffect(() => {
     getCommerceStartGrant('personal_deep')
-      .then((grant) => setHasStartGrant(Boolean(grant)))
+      .then(async (grant) => {
+        setHasStartGrant(Boolean(grant));
+        if (grant) return;
+        // A consumed grant is absent during an existing run. A local started flag alone never grants a new run.
+        const delivery = await getCommerceAnalysisDelivery('personal_deep');
+        const started = await hasCommerceAnalysisStarted('personal_deep');
+        if (started && delivery && delivery.productCode === 'personal_deep' && Number.isInteger(delivery.analysisRunId) && delivery.analysisRunId > 0 && delivery.accessToken && new Date(delivery.expiresAt).getTime() > Date.now()) {
+          const cards = JSON.parse(await AsyncStorage.getItem('premiumSelectedCards') ?? '[]');
+          const selectedColors = JSON.parse(await AsyncStorage.getItem('premiumSelectedColors') ?? '[]');
+          router.replace(Array.isArray(cards) && cards.length === 3 ? '/premium-result' as any : Array.isArray(selectedColors) && selectedColors.length === 3 ? '/premium-select' as any : '/premium-color-select' as any);
+          return;
+        }
+        router.replace('/(tabs)/commerce-checkout?product=personal_deep' as any);
+      })
+      .catch(() => setAccessError('구매권한을 확인하지 못했습니다. 이미 결제했다면 다시 결제하지 말고 잠시 후 다시 열어 주세요.'))
       .finally(() => setGrantChecked(true));
   }, []);
 
@@ -71,54 +86,68 @@ export default function PremiumInfoScreen() {
     });
   };
 
-  const canContinue = Boolean(profileAge && profileJob && profileFaith) && grantChecked && (!paidAnalysisPreparing || hasStartGrant);
+  const canContinue = Boolean(profileAge && profileJob && profileFaith) && grantChecked && hasStartGrant && !starting;
 
   const handleContinue = async () => {
     if (!canContinue) return;
-    if (paidAnalysisPreparing && !hasStartGrant) {
-      setAccessError('개인 심화분석은 정식 오픈 준비중입니다.');
-      return;
-    }
     setAccessError(null);
+    setStarting(true);
     if (Platform.OS !== 'web') {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
 
-    await AsyncStorage.setItem('userProfile', JSON.stringify({
-      age: profileAge,
-      job: profileJob,
-      faith: profileFaith,
-      concerns: profileConcerns,
-    }));
-
     try {
       const grant = await getCommerceStartGrant('personal_deep');
-      const tossPaymentEnabled = commerceTestMode.data?.tossLiveEnabled || commerceTestMode.data?.tossTestEnabled;
-      if (tossPaymentEnabled && !grant) {
-        router.replace(`/(tabs)/commerce-checkout?product=personal_deep${commerceTestMode.data?.tossLiveEnabled ? '' : '&testLifecycle=toss-test-lifecycle'}` as any);
+      // Provider flags never bypass purchase. Existing grants remain usable even while payment is disconnected.
+      if (!grant) {
+        setHasStartGrant(false);
+        setAccessError('유효한 이용권을 찾지 못했습니다. 이미 결제했다면 마이페이지에서 기존 이용권을 확인해 주세요.');
         return;
       }
-        if (grant) {
-          const consumed = await consumeEntitlement.mutateAsync({ accessToken: grant.accessToken, productCode: 'personal_deep' });
-          await removeCommerceStartGrant('personal_deep');
-          setHasStartGrant(false);
-          await markCommerceAnalysisStarted('personal_deep');
-          await saveCommerceAnalysisDelivery(consumed.deliveryGrant);
-        }
+      await AsyncStorage.setItem('userProfile', JSON.stringify({
+        age: profileAge,
+        job: profileJob,
+        faith: profileFaith,
+        concerns: profileConcerns,
+      }));
+      const consumed = await consumeEntitlement.mutateAsync({ accessToken: grant.accessToken, productCode: 'personal_deep' });
+      await removeCommerceStartGrant('personal_deep');
+      setHasStartGrant(false);
+      await markCommerceAnalysisStarted('personal_deep');
+      await saveCommerceAnalysisDelivery(consumed.deliveryGrant);
       if (await getTrialStatus() === 'none') {
         await startTrial();
       }
     } catch {
       setAccessError('구매권한을 확인하지 못했습니다. 결제를 다시 진행하지 말고 잠시 후 다시 시도해 주세요.');
       return;
+    } finally {
+      setStarting(false);
     }
     router.push('/premium-color-select' as any);
   };
 
+  if (!grantChecked || !hasStartGrant) {
+    return (
+      <ScreenContainer edges={['top', 'left', 'right']}>
+        <View style={styles.accessGate} testID="personal-profile-payment-gate">
+          {!grantChecked ? <ActivityIndicator /> : null}
+          <Text style={[styles.title, { color: colors.foreground }]}>{!grantChecked ? '결제 이용권 확인 중' : '결제금액을 먼저 확인해 주세요'}</Text>
+          <Text style={[styles.subtitle, { color: colors.muted }]}>나이·프로필 입력은 결제 승인 확인 후에 진행합니다. 기존 이용권과 완료된 결과는 그대로 유지됩니다.</Text>
+          {accessError ? <Text style={styles.accessError}>{accessError}</Text> : null}
+          {grantChecked ? <>
+            <Pressable testID="personal-profile-open-checkout" onPress={() => router.replace('/(tabs)/commerce-checkout?product=personal_deep' as any)} style={[styles.continueButton, { backgroundColor: '#8BAF8B' }]}><Text style={styles.continueButtonText}>결제금액 확인하기</Text></Pressable>
+            <Pressable onPress={() => router.push('/my-page' as any)}><Text style={[styles.subtitle, { color: colors.primary }]}>이미 결제한 이용권·결과 확인</Text></Pressable>
+          </> : null}
+        </View>
+      </ScreenContainer>
+    );
+  }
+
   return (
     <ScreenContainer edges={['top', 'left', 'right']}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.flex}>
-        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+        <ScrollView contentContainerStyle={[styles.scroll, { paddingBottom: Math.max(insets.bottom, 24) + 48 }]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
           <View style={styles.header}>
             <Pressable
               style={({ pressed }) => [styles.backButton, { backgroundColor: colors.surface }, pressed && { opacity: 0.7 }]}
@@ -201,7 +230,7 @@ export default function PremiumInfoScreen() {
             onPress={handleContinue}
             disabled={!canContinue}
           >
-            <Text style={styles.continueButtonText}>{paidAnalysisPreparing && !hasStartGrant ? '정식 오픈 준비중' : '컬러 선택하기 →'}</Text>
+            <Text style={styles.continueButtonText}>{starting ? '이용권 확인 중…' : '컬러 선택하기 →'}</Text>
           </Pressable>
           {accessError ? <Text style={styles.accessError}>{accessError}</Text> : null}
           <Text style={[styles.privacyNote, { color: colors.muted }]}>입력하신 정보는 결과 해석에만 활용되며{`\n`}외부로 전송되지 않습니다.</Text>
@@ -213,6 +242,7 @@ export default function PremiumInfoScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  accessGate: { flex: 1, justifyContent: 'center', padding: 24, gap: 16 },
   scroll: { paddingHorizontal: 24, paddingTop: 20, paddingBottom: 48 },
   header: { alignItems: 'center', marginBottom: 30 },
   backButton: { position: 'absolute', left: 0, top: 0, width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },

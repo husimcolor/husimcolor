@@ -87,26 +87,54 @@ export async function assertDecemberUserLimit(tx: any, couponId: number, userId:
   if (rows.length) throw new Error("COUPON_CUSTOMER_LIMIT_REACHED");
 }
 
+export function assertDecemberAuthenticatedEmail(authenticatedEmail?: string | null, checkoutEmail?: string): void {
+  if (!authenticatedEmail?.trim() || (checkoutEmail !== undefined && normalizeCommerceEmail(authenticatedEmail) !== normalizeCommerceEmail(checkoutEmail))) throw new Error("COUPON_AUTH_EMAIL_REQUIRED");
+}
+
+/** DB-only preparation. The coupon lock serializes grants, previews and reservations. */
+export async function prepareAutomaticDecemberCoupon(tx: any, input: { productCode: string; userId: number; authenticatedEmail?: string | null; email?: string; now: Date }): Promise<{ state: "applied" | "used" | "reserved" | "inactive"; couponId?: number; productId?: number; couponCode?: string }> {
+  assertDecemberAccount(input.userId);
+  const offer = getDecemberReportOffer(input.productCode);
+  if (!offer) throw new Error("COUPON_PRODUCT_NOT_ELIGIBLE");
+  if (!isDecemberReportEventActive(input.now)) return { state: "inactive" };
+  const rows = rowsFromDecemberExecute<any>(await tx.execute(sql`SELECT * FROM coupons WHERE code = ${offer.couponCode} FOR UPDATE`));
+  // Lock contention must not extend the KST campaign window.
+  if (!isDecemberReportEventActive(new Date())) return { state: "inactive" };
+  const coupon = rows[0];
+  if (rows.length !== 1 || !coupon || coupon.status !== "active" || coupon.assignedCustomerId != null || coupon.discountType !== offer.discountType || Number(coupon.discountValue) !== offer.discountValue || Number(coupon.minOrderAmountKrw) !== 0 || coupon.maxRedemptions !== null || Number(coupon.maxPerCustomer) !== 1 || new Date(coupon.startsAt).getTime() !== DECEMBER_REPORT_STARTS_AT.getTime() || new Date(coupon.endsAt).getTime() !== DECEMBER_REPORT_ENDS_AT.getTime()) throw new Error("COUPON_DECEMBER_CONFIGURATION_INVALID");
+  const rules = rowsFromDecemberExecute<any>(await tx.execute(sql`SELECT r.productId, p.code, p.active FROM coupon_product_rules r INNER JOIN products p ON p.id = r.productId WHERE r.couponId = ${coupon.id} FOR UPDATE`));
+  if (rules.length !== 1 || rules[0].code !== offer.productCode || Number(rules[0].active) !== 1) throw new Error("COUPON_DECEMBER_CONFIGURATION_INVALID");
+  await releaseAbandonedDecemberReservations(tx, coupon.id, input.userId, input.now);
+  // Current locking reads avoid repeatable-read snapshots after waiting for another checkout.
+  // LEFT JOIN plus a conservative reserved check retains orphan/unknown payment holds.
+  const redemptions = rowsFromDecemberExecute<any>(await tx.execute(sql`SELECT r.state, o.status AS orderStatus, p.status AS transactionStatus FROM coupon_redemptions r LEFT JOIN orders o ON o.id = r.orderId LEFT JOIN payment_transactions p ON p.orderId = o.id WHERE r.couponId = ${coupon.id} AND r.userId = ${input.userId} FOR UPDATE`));
+  if (redemptions.some(row => row.state === "consumed" || ["paid", "refunded"].includes(row.orderStatus) || ["approved", "refunded"].includes(row.transactionStatus))) return { state: "used" };
+  if (redemptions.some(row => row.state === "reserved" || row.orderStatus === "processing" || row.transactionStatus === "processing")) return { state: "reserved" };
+  assertDecemberAuthenticatedEmail(input.authenticatedEmail, input.email);
+  // Never rebind an existing account/product grant to a conflicting coupon ID.
+  await tx.insert(decemberReportCouponGrants).values({ eventKey: DECEMBER_REPORT_EVENT_KEY, userId: input.userId, productCode: offer.productCode, couponId: coupon.id }).onDuplicateKeyUpdate({ set: { eventKey: DECEMBER_REPORT_EVENT_KEY } });
+  await assertDecemberGrant(tx, { couponId: coupon.id, couponCode: offer.couponCode, productCode: offer.productCode, userId: input.userId, now: input.now, lock: true });
+  return { state: "applied", couponId: coupon.id, productId: rules[0].productId, couponCode: offer.couponCode };
+}
+
 export async function resolveDecemberCheckoutCoupon(tx: any, input: { productCode: string; couponCode?: string; userId?: number; authenticatedEmail?: string | null; email: string; now: Date }): Promise<string | undefined> {
   const requested = input.couponCode?.trim().toUpperCase();
   const explicit = requested && getDecemberReportOfferByCoupon(requested);
   if (requested?.startsWith("DEC2026-") && !explicit) throw new Error("COUPON_DECEMBER_NOT_FOUND");
   if (explicit) assertDecemberCouponContext({ ...input, couponCode: requested! });
   const offer = getDecemberReportOffer(input.productCode);
-  let issued = false;
-  if (offer && input.userId && isDecemberReportEventActive(input.now)) {
-    const grants = await tx.select({ id: decemberReportCouponGrants.id }).from(decemberReportCouponGrants).where(and(eq(decemberReportCouponGrants.eventKey, DECEMBER_REPORT_EVENT_KEY), eq(decemberReportCouponGrants.userId, input.userId), eq(decemberReportCouponGrants.productCode, input.productCode))).limit(1);
-    issued = Boolean(grants[0]);
-    // Used coupons must not prevent a regular-price repeat purchase or another valid manual coupon.
-    if (issued && !explicit) {
-      const used = await tx.select({ id: couponRedemptions.id }).from(couponRedemptions).innerJoin(coupons, eq(coupons.id, couponRedemptions.couponId)).where(and(eq(coupons.code, offer.couponCode), eq(couponRedemptions.userId, input.userId), eq(couponRedemptions.state, "consumed"))).limit(1);
-      if (used[0]) issued = false;
-    }
+  // Guests, unrelated products and inactive campaigns keep their existing full-price/manual path.
+  if (!offer || !input.userId || !isDecemberReportEventActive(input.now)) return requested;
+  const prepared = await prepareAutomaticDecemberCoupon(tx, { ...input, userId: input.userId });
+  if (prepared.state === "inactive") {
+    if (explicit) throw new Error("COUPON_NOT_IN_VALID_PERIOD");
+    return requested;
   }
-  if (!explicit && !issued) return requested;
-  if (requested && requested !== offer?.couponCode) throw new Error("COUPON_STACKING_NOT_ALLOWED");
-  if (!input.authenticatedEmail || normalizeCommerceEmail(input.authenticatedEmail) !== normalizeCommerceEmail(input.email)) throw new Error("COUPON_AUTH_EMAIL_REQUIRED");
-  return offer!.couponCode;
+  // A completed event purchase must never block a regular-price repeat purchase.
+  if (prepared.state === "used" && !explicit) return requested;
+  if (prepared.state === "used" || prepared.state === "reserved") throw new Error("COUPON_CUSTOMER_LIMIT_REACHED");
+  if (requested && requested !== offer.couponCode) throw new Error("COUPON_STACKING_NOT_ALLOWED");
+  return prepared.couponCode;
 }
 
 /** Validate price from an active server DB row, never from preview input. */

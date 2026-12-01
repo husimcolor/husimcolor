@@ -17,8 +17,9 @@ const relationshipInfoScreen = readFileSync(
 );
 
 describe("서비스 진입과 정보 입력 단계 분리", () => {
-  it("첫 화면의 개인 심화분석은 상품 소개 대신 기존 정보 항목을 가진 입력 단계로 바로 이동한다", () => {
-    expect(homeScreen).toContain("router.push('/(tabs)/premium-info' as any)");
+  it("첫 화면의 개인 심화분석은 결제 확인 뒤에만 기존 정보 항목을 입력한다", () => {
+    expect(homeScreen).toContain("router.push('/(tabs)/commerce-checkout?product=personal_deep' as any)");
+    expect(premiumInfoScreen).toContain("if (!grantChecked || !hasStartGrant)");
     expect(homeScreen).not.toContain(
       "onPress={() => router.push('/payment' as any)}",
     );

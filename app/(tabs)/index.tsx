@@ -206,7 +206,8 @@ export default function HomeScreen() {
       router.push('/(tabs)/commerce-checkout?product=personal_deep' as any);
       return;
     }
-    router.push('/(tabs)/premium-info' as any);
+    // 결제 연결이 꺼져 있어도 금액·상태 안내를 먼저 보여 준다. 프로필은 승인 후에만 입력한다.
+    router.push('/(tabs)/commerce-checkout?product=personal_deep' as any);
   };
 
   // 공개 샘플은 고객 PDF 접근과 분리된 앱 내 열람 화면으로 연다.
@@ -267,7 +268,6 @@ export default function HomeScreen() {
 
         <DecemberEventBanner
           active={decemberActive}
-          onPress={() => router.push('/(tabs)/december-coupons' as any)}
         />
 
         {/* 텍스트 영역 */}
