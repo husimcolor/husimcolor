@@ -33,7 +33,8 @@ import { buildPremiumColorFlowDescription } from "@/lib/premium-color-flow-summa
 import { COACHING_BOOKING_URL } from "@/shared/coaching-booking";
 import { PremiumShareSummaryCard } from "@/components/premium-share-summary-card";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
-import { getCommerceAnalysisDelivery } from "@/lib/commerce-access";
+import { getCommerceAnalysisDelivery, hasCommerceAnalysisStarted } from "@/lib/commerce-access";
+import { createPersonalPdfStorageGate, requestStoredPersonalPdf } from "@/lib/personal-pdf-storage";
 import { buildPrivatePdfDownloadUrl, isKakaoTalkInAppBrowser, openInExternalBrowser, requestWebPdfDownload } from "@/lib/kakao-pdf-download";
 import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -532,7 +533,8 @@ export default function PremiumResultScreen() {
   const pdfDownloadLockRef = useRef(false);
   const pdfDownloadTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const pdfDownloadPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const automaticPdfDeliveryStartedRef = useRef(false);
+  const personalPdfStorageGateRef = useRef(createPersonalPdfStorageGate());
+  const [personalPdfStorageMessage, setPersonalPdfStorageMessage] = useState<string | null>(null);
   const REVIEW_TAGS = ["성향 해석", "관계 흐름", "무의식 흐름", "회복 방향", "코칭 메시지", "보완 루틴"];
 
   const createReviewMutation = trpc.reviews.create.useMutation();
@@ -670,10 +672,27 @@ export default function PremiumResultScreen() {
 
   useEffect(() => {
     const queuePaidResultPdf = async () => {
-      if (automaticPdfDeliveryStartedRef.current || cards.length < 3 || prevColors.length < 3 || !profile) return;
+      if (cards.length < 3) return;
       const delivery = await getCommerceAnalysisDelivery("personal_deep");
-      if (!delivery) return;
-      automaticPdfDeliveryStartedRef.current = true;
+      if (!delivery) {
+        if (await hasCommerceAnalysisStarted("personal_deep")) {
+          setPersonalPdfStorageMessage('주문별 PDF 보관 권한을 확인하지 못했습니다. 새 결제·검사를 하지 말고 기존 PDF를 보존해 주세요.');
+        }
+        return;
+      }
+      await personalPdfStorageGateRef.current({
+        analysisRunId: delivery.analysisRunId,
+        hasCompleteInput: cards.length >= 3 && prevColors.length >= 3 && Boolean(profile),
+        onStatus: (status) => {
+          const messages = {
+            'incomplete-input': 'PDF 보관 미완료: 기존 결과의 입력 정보를 모두 읽지 못했습니다. 새 검사를 하지 말고 다운로드한 PDF를 보존해 주세요.',
+            'payload-build-failed': 'PDF 보관 미완료: 보관 요청 데이터를 준비하지 못했습니다. 다운로드 성공과 서버 보관은 별개입니다.',
+            'storage-request-failed': 'PDF 보관 미완료: 서버 저장 요청이 완료되지 않았습니다. 다운로드한 PDF를 보존해 주세요.',
+            stored: '이 주문의 PDF를 서버에 보관했습니다.',
+          };
+          setPersonalPdfStorageMessage(messages[status]);
+        },
+        buildPayload: () => {
       const [firstCard, secondCard, thirdCard] = cards;
       const stage1Interpretation = buildPremiumStage1Interpretation(prevColors);
       const stage2Cards = buildStage2CardInterpretations([firstCard, secondCard, thirdCard]);
@@ -692,12 +711,12 @@ export default function PremiumResultScreen() {
       const lifeRoleReport = buildLifeRoleEnergyReport(
         prevColors.map((color) => color.id),
         [firstCard, secondCard, thirdCard].map((card) => ({ color: card.color, shape: card.shape })),
-        profile.age,
+        profile!.age,
       );
       const flowType = lifeEnergyResult.flowType;
       const archetypeKey = lifeEnergyResult.archetypes[0]?.key ?? "";
-      const jobCoaching = getJobCoaching(profile.job, profile.faith, thirdCard?.color, profile.concerns, flowType, archetypeKey);
-      const payload = buildPremiumPdfDownloadPayload({
+      const jobCoaching = getJobCoaching(profile!.job, profile!.faith, thirdCard?.color, profile!.concerns, flowType, archetypeKey);
+      return buildPremiumPdfDownloadPayload({
         profile,
         selectedColors: prevColors,
         stage1Interpretation,
@@ -713,25 +732,25 @@ export default function PremiumResultScreen() {
         customRecoveryRoutine: {
           tea: thirdCard.wellness.tea,
           food: recovery.food,
-          breath: sanitizeRecovery(recovery.breath, profile.faith),
-          movement: sanitizeRecovery(recovery.movement, profile.faith),
-          smallPractice: sanitizeRecovery(recovery.smallPractice, profile.faith),
+          breath: sanitizeRecovery(recovery.breath, profile!.faith),
+          movement: sanitizeRecovery(recovery.movement, profile!.faith),
+          smallPractice: sanitizeRecovery(recovery.smallPractice, profile!.faith),
           message: recovery.message,
         },
         coachingUrl: COACHING_BOOKING_URL,
       });
-      try {
-        await queueAndSendPdf.mutateAsync({
+        },
+        store: (payload) => queueAndSendPdf.mutateAsync({
           analysisRunId: delivery.analysisRunId,
           productCode: "personal_deep",
           deliveryToken: delivery.accessToken,
           payload,
-        });
-      } catch {
-        // 발송 실패는 서버 outbox의 상태·재시도 정책과 관리자 추적 API에서 처리한다.
-      }
+        }),
+      });
     };
-    queuePaidResultPdf().catch(() => undefined);
+    queuePaidResultPdf().catch(() => {
+      setPersonalPdfStorageMessage('PDF 보관 상태를 확인하지 못했습니다. 기존 PDF를 보존해 주세요.');
+    });
   }, [cards, prevColors, profile]);
 
   if (isLoading) {
@@ -857,6 +876,32 @@ export default function PremiumResultScreen() {
     setPdfDownloadState('preparing');
     setPdfDownloadMessage('PDF 리포트를 준비하고 있습니다.');
     try {
+      // Paid web results must re-read the existing order-bound PDF. Never fill a
+      // missing saved document by silently generating another PDF in this button.
+      if (Platform.OS === 'web') {
+        const delivery = await getCommerceAnalysisDelivery("personal_deep");
+        const isPaidResult = Boolean(delivery) || await hasCommerceAnalysisStarted("personal_deep");
+        if (isPaidResult) {
+          const privatePdfUrl = delivery ? buildPrivatePdfDownloadUrl(window.location.origin, {
+            kind: "analysis",
+            analysisRunId: delivery.analysisRunId,
+            productCode: "personal_deep",
+            deliveryToken: delivery.accessToken,
+          }) : null;
+          const requested = privatePdfUrl ? await requestStoredPersonalPdf({
+            url: privatePdfUrl,
+            head: (url) => fetch(url, { method: 'HEAD', cache: 'no-store' }).then((response) => response.ok),
+            requestDownload: requestWebPdfDownload,
+          }) : false;
+          clearPdfDownloadTimers();
+          pdfDownloadLockRef.current = false;
+          setPdfDownloadState('idle');
+          setPdfDownloadMessage(requested
+            ? '이 주문에 보관된 PDF의 다운로드를 요청했습니다. 브라우저 다운로드 목록을 확인해 주세요.'
+            : '이 주문의 서버 보관 PDF를 확인하지 못했습니다. 새 결제·검사나 PDF 재생성 없이 기존 다운로드 파일을 보존해 주세요.');
+          return;
+        }
+      }
       const colorFlowDescription = buildPremiumColorFlowDescription(prevColors);
       const reportInput = {
         profile,
@@ -1402,6 +1447,9 @@ export default function PremiumResultScreen() {
           {pdfDownloadState === 'idle' || pdfDownloadState === 'failed' ? <Text style={styles.pdfButtonIcon}>↓</Text> : <ActivityIndicator color="#FFFFFF" size="small" style={styles.pdfButtonSpinner} />}
           <Text style={styles.pdfButtonText}>{pdfDownloadState === 'idle' || pdfDownloadState === 'failed' ? 'PDF 리포트 다운로드' : '다운로드 중...'}</Text>
         </TouchableOpacity>
+        {personalPdfStorageMessage ? (
+          <Text style={styles.pdfDownloadNotice}>{personalPdfStorageMessage}</Text>
+        ) : null}
         {Platform.OS === 'web' && isKakaoTalkInAppBrowser() ? (
           <TouchableOpacity
             style={styles.externalBrowserButton}
