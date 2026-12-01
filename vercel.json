@@ -56,27 +56,6 @@
       ],
       "includeFiles": "server/assets/HusimPdfKorean.ttf"
     },
-    "api/auth/legacy-admin-login.ts": {
-      "maxDuration": 60,
-      "regions": [
-        "icn1"
-      ],
-      "includeFiles": "server/assets/HusimPdfKorean.ttf"
-    },
-    "api/auth/legacy-admin-logout.ts": {
-      "maxDuration": 60,
-      "regions": [
-        "icn1"
-      ],
-      "includeFiles": "server/assets/HusimPdfKorean.ttf"
-    },
-    "api/auth/legacy-admin-session.ts": {
-      "maxDuration": 60,
-      "regions": [
-        "icn1"
-      ],
-      "includeFiles": "server/assets/HusimPdfKorean.ttf"
-    },
     "api/trpc/[...trpc].ts": {
       "maxDuration": 60,
       "regions": [
