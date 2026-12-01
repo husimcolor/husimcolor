@@ -1,3 +1,4 @@
+import "../server/commerce/december-payment-preview-entry";
 import "dotenv/config";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { createParentChildPdfBuffer, validateParentChildPdfPayload } from "../server/parent-child-pdf-report";

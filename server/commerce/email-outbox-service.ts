@@ -5,6 +5,7 @@ import { getDb } from "../db";
 import { storageGetBuffer } from "../storage";
 import { decryptCommerceEmail, decryptCommerceValue, hashCommerceEmail } from "./crypto";
 import { getPrivatePdfFilename } from "./pdf-delivery-policy";
+import { isDecemberPaymentPreview } from "./december-payment-preview";
 import {
   isApprovedPreviewOutboxCandidate,
   isPreviewOutboxManualVerificationEnabled,
@@ -113,6 +114,7 @@ export async function deliverPrivatePdfOutboxItem(outboxId: number): Promise<{
   status: "sent" | "retry_scheduled" | "not_claimed";
   attemptCount?: number;
 }> {
+  if (isDecemberPaymentPreview()) return { status: "not_claimed" };
   const claimed = await claimPrivatePdfOutboxItem(outboxId);
   if (!claimed) return { status: "not_claimed" };
   const db = await getDb();
@@ -176,6 +178,7 @@ export async function deliverAccountLinkOutboxItem(outboxId: number): Promise<{
   status: "sent" | "retry_scheduled" | "not_claimed";
   attemptCount?: number;
 }> {
+  if (isDecemberPaymentPreview()) return { status: "not_claimed" };
   const claimed = await claimAccountLinkOutboxItem(outboxId);
   if (!claimed) return { status: "not_claimed" };
   const db = await getDb();
@@ -201,6 +204,7 @@ export async function deliverSupportNotificationOutboxItem(outboxId: number): Pr
   status: "sent" | "retry_scheduled" | "not_claimed";
   attemptCount?: number;
 }> {
+  if (isDecemberPaymentPreview()) return { status: "not_claimed" };
   const db = await getDb();
   if (!db) throw new Error("DATABASE_NOT_AVAILABLE");
   const claimed = await db
@@ -267,6 +271,7 @@ export function telephoneCoachingConfirmationHtml(input: { scheduledAt: Date | n
 }
 
 export async function deliverTelephoneCoachingConfirmationOutboxItem(outboxId: number): Promise<{ status: "sent" | "retry_scheduled" | "not_claimed"; attemptCount?: number }> {
+  if (isDecemberPaymentPreview()) return { status: "not_claimed" };
   const db = await getDb();
   if (!db) throw new Error("DATABASE_NOT_AVAILABLE");
   const now = new Date();
@@ -304,6 +309,7 @@ export async function retryAdminDeliveryOutboxItem(outboxId: number): Promise<{
   status: "sent" | "retry_scheduled" | "not_claimed";
   attemptCount?: number;
 }> {
+  if (isDecemberPaymentPreview()) return { status: "not_claimed" };
   const db = await getDb();
   if (!db) throw new Error("DATABASE_NOT_AVAILABLE");
   const retryablePurposes = ["analysis_result_pdf", "coaching_booking_confirmation"] as const;
@@ -342,12 +348,15 @@ export async function retryAdminDeliveryOutboxItem(outboxId: number): Promise<{
 
 /** 기존 분석 PDF 재시도 호출부와의 호환을 유지한다. */
 export async function retryFailedPrivatePdfOutboxItem(outboxId: number): Promise<void> {
+  if (isDecemberPaymentPreview()) return;
   const db = await getDb();
   if (!db) throw new Error("DATABASE_NOT_AVAILABLE");
   await db.update(emailOutbox).set({ status: "queued", nextAttemptAt: new Date(), lastErrorCode: null }).where(and(eq(emailOutbox.id, outboxId), eq(emailOutbox.purpose, "analysis_result_pdf")));
 }
 
 export async function processDueEmailOutbox(limit = 10): Promise<{ sent: number; retryScheduled: number; skipped: number }> {
+  // No DB selection means no known per-row skip count; do not invent deliveries.
+  if (isDecemberPaymentPreview()) return { sent: 0, retryScheduled: 0, skipped: 0 };
   const db = await getDb();
   if (!db) throw new Error("DATABASE_NOT_AVAILABLE");
   const due = await db
@@ -387,6 +396,7 @@ export async function processApprovedPreviewOutboxForUser(userId: number, limit 
   skipped: number;
   selected: Array<{ id: number; purpose: "account_link" | "support_notification" }>;
 }> {
+  if (isDecemberPaymentPreview()) return { sent: 0, retryScheduled: 0, skipped: 0, selected: [] };
   if (!isPreviewOutboxManualVerificationEnabled()) {
     throw new Error("PREVIEW_OUTBOX_VERIFICATION_DISABLED");
   }

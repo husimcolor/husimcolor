@@ -1,100 +1,271 @@
 {
-  "git": { "deploymentEnabled": { "feature/december-auto-discount-20261201": false, "feature/december-guest-discount-20261201": false } },
-  "outputDirectory": "dist",
-  "crons": [
-    {
-      "path": "/api/cron-email-outbox",
-      "schedule": "0 0 * * *"
-    }
+  "git": {
+    "deploymentEnabled": false
+  },
+  "regions": [
+    "icn1"
   ],
+  "outputDirectory": "dist",
   "functions": {
-    "api/trpc/[...trpc].ts": {
-      "maxDuration": 30
-    },
-    "api/pdf-report.ts": {
-      "maxDuration": 30,
+    "api/couple-pdf-report.ts": {
+      "maxDuration": 60,
+      "regions": [
+        "icn1"
+      ],
       "includeFiles": "server/assets/HusimPdfKorean.ttf"
     },
-    "api/couple-pdf-report.ts": {
-      "maxDuration": 30,
+    "api/cron-email-outbox.ts": {
+      "maxDuration": 60,
+      "regions": [
+        "icn1"
+      ],
+      "includeFiles": "server/assets/HusimPdfKorean.ttf"
+    },
+    "api/parent-child-pdf-report.ts": {
+      "maxDuration": 60,
+      "regions": [
+        "icn1"
+      ],
+      "includeFiles": "server/assets/HusimPdfKorean.ttf"
+    },
+    "api/pdf-report.ts": {
+      "maxDuration": 60,
+      "regions": [
+        "icn1"
+      ],
+      "includeFiles": "server/assets/HusimPdfKorean.ttf"
+    },
+    "api/private-pdf-download.ts": {
+      "maxDuration": 60,
+      "regions": [
+        "icn1"
+      ],
       "includeFiles": "server/assets/HusimPdfKorean.ttf"
     },
     "api/public-sample-report.ts": {
-      "maxDuration": 30,
+      "maxDuration": 60,
+      "regions": [
+        "icn1"
+      ],
       "includeFiles": "public/sample-reports/*.pdf"
+    },
+    "api/auth/[...action].ts": {
+      "maxDuration": 60,
+      "regions": [
+        "icn1"
+      ],
+      "includeFiles": "server/assets/HusimPdfKorean.ttf"
+    },
+    "api/auth/legacy-admin-login.ts": {
+      "maxDuration": 60,
+      "regions": [
+        "icn1"
+      ],
+      "includeFiles": "server/assets/HusimPdfKorean.ttf"
+    },
+    "api/auth/legacy-admin-logout.ts": {
+      "maxDuration": 60,
+      "regions": [
+        "icn1"
+      ],
+      "includeFiles": "server/assets/HusimPdfKorean.ttf"
+    },
+    "api/auth/legacy-admin-session.ts": {
+      "maxDuration": 60,
+      "regions": [
+        "icn1"
+      ],
+      "includeFiles": "server/assets/HusimPdfKorean.ttf"
+    },
+    "api/trpc/[...trpc].ts": {
+      "maxDuration": 60,
+      "regions": [
+        "icn1"
+      ],
+      "includeFiles": "server/assets/HusimPdfKorean.ttf"
+    },
+    "api/auth/kakao/_handler.ts": {
+      "maxDuration": 60,
+      "regions": [
+        "icn1"
+      ],
+      "includeFiles": "server/assets/HusimPdfKorean.ttf"
+    },
+    "api/auth/kakao/callback.ts": {
+      "maxDuration": 60,
+      "regions": [
+        "icn1"
+      ],
+      "includeFiles": "server/assets/HusimPdfKorean.ttf"
+    },
+    "api/auth/kakao/login.ts": {
+      "maxDuration": 60,
+      "regions": [
+        "icn1"
+      ],
+      "includeFiles": "server/assets/HusimPdfKorean.ttf"
+    },
+    "api/auth/legacy-admin/_handler.ts": {
+      "maxDuration": 60,
+      "regions": [
+        "icn1"
+      ],
+      "includeFiles": "server/assets/HusimPdfKorean.ttf"
     }
   },
   "rewrites": [
-    { "source": "/api/auth/legacy-admin-login", "destination": "/api/trpc/[...trpc]?legacyAdminRoute=legacy-admin-login" },
-    { "source": "/api/auth/legacy-admin-session", "destination": "/api/trpc/[...trpc]?legacyAdminRoute=legacy-admin-session" },
-    { "source": "/api/auth/legacy-admin-logout", "destination": "/api/trpc/[...trpc]?legacyAdminRoute=legacy-admin-logout" },
-    { "source": "/api/cron-email-outbox", "destination": "/api/cron-email-outbox" },
-    { "source": "/api/trpc/:path*", "destination": "/api/trpc/[...trpc]" },
-    { "source": "/api/pdf-report", "destination": "/api/pdf-report" },
-    { "source": "/api/couple-pdf-report", "destination": "/api/couple-pdf-report" },
-    { "source": "/api/public-sample-report", "destination": "/api/public-sample-report" },
-    { "source": "/((?!_expo/|assets/).*)", "destination": "/index.html" }
+    {
+      "source": "/api/auth/legacy-admin-login",
+      "destination": "/api/trpc/[...trpc]?legacyAdminRoute=legacy-admin-login"
+    },
+    {
+      "source": "/api/auth/legacy-admin-session",
+      "destination": "/api/trpc/[...trpc]?legacyAdminRoute=legacy-admin-session"
+    },
+    {
+      "source": "/api/auth/legacy-admin-logout",
+      "destination": "/api/trpc/[...trpc]?legacyAdminRoute=legacy-admin-logout"
+    },
+    {
+      "source": "/api/cron-email-outbox",
+      "destination": "/api/cron-email-outbox"
+    },
+    {
+      "source": "/api/trpc/:path*",
+      "destination": "/api/trpc/[...trpc]"
+    },
+    {
+      "source": "/api/pdf-report",
+      "destination": "/api/pdf-report"
+    },
+    {
+      "source": "/api/couple-pdf-report",
+      "destination": "/api/couple-pdf-report"
+    },
+    {
+      "source": "/api/public-sample-report",
+      "destination": "/api/public-sample-report"
+    },
+    {
+      "source": "/api/private-pdf-download",
+      "destination": "/api/private-pdf-download"
+    },
+    {
+      "source": "/api/parent-child-pdf-report",
+      "destination": "/api/parent-child-pdf-report"
+    },
+    {
+      "source": "/((?!_expo/|assets/).*)",
+      "destination": "/index.html"
+    }
   ],
   "headers": [
     {
       "source": "/(.*)",
       "headers": [
-        { "key": "X-Content-Type-Options", "value": "nosniff" },
-        { "key": "X-Frame-Options", "value": "DENY" },
-        { "key": "X-XSS-Protection", "value": "1; mode=block" }
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "X-XSS-Protection",
+          "value": "1; mode=block"
+        }
       ]
     },
     {
       "source": "/index.html",
       "headers": [
-        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
-        { "key": "Pragma", "value": "no-cache" },
-        { "key": "Expires", "value": "0" }
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        },
+        {
+          "key": "Pragma",
+          "value": "no-cache"
+        },
+        {
+          "key": "Expires",
+          "value": "0"
+        }
       ]
     },
     {
       "source": "/(couple-result|couple-start|couple-card-select|premium-color-select|premium-result|payment)\\.html",
       "headers": [
-        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
-        { "key": "Pragma", "value": "no-cache" },
-        { "key": "Expires", "value": "0" }
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        },
+        {
+          "key": "Pragma",
+          "value": "no-cache"
+        },
+        {
+          "key": "Expires",
+          "value": "0"
+        }
       ]
     },
     {
       "source": "/_expo/static/js/(.*)",
       "headers": [
-        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
       ]
     },
     {
       "source": "/_expo/static/css/(.*)",
       "headers": [
-        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
       ]
     },
     {
       "source": "/_expo/static/(.*)",
       "headers": [
-        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
       ]
     },
     {
       "source": "/assets/(.*)",
       "headers": [
-        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
       ]
     },
     {
       "source": "/sample-reports/(.*)\\.pdf",
       "headers": [
-        { "key": "Cache-Control", "value": "public, max-age=300" }
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=300"
+        }
       ]
     },
     {
       "source": "/api/public-sample-report",
       "headers": [
-        { "key": "X-Frame-Options", "value": "SAMEORIGIN" }
+        {
+          "key": "X-Frame-Options",
+          "value": "SAMEORIGIN"
+        }
       ]
     }
-  ]
+  ],
+  "installCommand": "pnpm install --frozen-lockfile --ignore-scripts",
+  "buildCommand": "node scripts/build-december-payment-preview.mjs"
 }

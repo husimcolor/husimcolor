@@ -1,3 +1,4 @@
+import "../server/commerce/december-payment-preview-entry";
 import "dotenv/config";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 

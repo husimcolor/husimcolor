@@ -1,8 +1,10 @@
+import "../server/commerce/december-payment-preview-entry";
 import "dotenv/config";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 
 import { getPrivateAnalysisPdfDownload } from "../server/commerce/private-pdf-download-service";
 import { getRelationshipPrivatePdfDownload } from "../server/commerce/relationship-invite-service";
+import { runWithVercelRequestContext } from "../server/vercel-request-context";
 
 export const config = { maxDuration: 30 };
 
@@ -18,7 +20,7 @@ function setDownloadHeaders(res: VercelResponse, filename: string, length: numbe
   res.setHeader("X-Content-Type-Options", "nosniff");
 }
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+async function handleDownload(req: VercelRequest, res: VercelResponse) {
   if (req.method !== "GET" && req.method !== "HEAD") {
     res.setHeader("Allow", "GET, HEAD");
     res.status(405).json({ error: "Method Not Allowed" });
@@ -47,4 +49,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // Tokens and storage details must not leak to an unauthorised caller.
     res.status(404).json({ error: "PDF_NOT_AVAILABLE" });
   }
+}
+
+export default function handler(req: VercelRequest, res: VercelResponse) {
+  return runWithVercelRequestContext(req.headers, () => handleDownload(req, res));
 }

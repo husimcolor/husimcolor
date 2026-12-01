@@ -1,3 +1,4 @@
+import "../../server/commerce/december-payment-preview-entry";
 import express from "express";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 

@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { isExplicitLivePaymentRuntime } from "./live-runtime";
+import { isDecemberPaymentPreview } from "./december-payment-preview";
 
 const TOSS_LIVE_CONFIRM_URL = "https://api.tosspayments.com/v1/payments/confirm";
 
@@ -25,6 +26,7 @@ function getRequiredLiveKey(name: "TOSS_LIVE_CLIENT_KEY" | "TOSS_LIVE_SECRET_KEY
  * 반환하지 않으며, 테스트키 runtime과 함께 켜져 있어도 라이브 경로가 우선한다.
  */
 export function isTossLivePaymentEnabled(): boolean {
+  if (isDecemberPaymentPreview()) return false;
   return isExplicitLivePaymentRuntime()
     && process.env.TOSS_LIVE_CLIENT_KEY?.trim().startsWith("live_ck_") === true
     && process.env.TOSS_LIVE_SECRET_KEY?.trim().startsWith("live_sk_") === true;

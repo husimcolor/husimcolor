@@ -1,3 +1,5 @@
+import { assertDecemberPaymentPreviewEmailAllowed } from "./december-payment-preview";
+
 const RESEND_API_BASE_URL = "https://api.resend.com";
 
 export type ResendDomainSummary = {
@@ -48,6 +50,7 @@ export async function sendResendEmail(input: {
   idempotencyKey: string;
   attachments?: ResendAttachment[];
 }): Promise<{ providerMessageId: string }> {
+  assertDecemberPaymentPreviewEmailAllowed();
   const { apiKey, fromEmail } = getResendConfig();
   const response = await fetch(`${RESEND_API_BASE_URL}/emails`, {
     method: "POST",
@@ -80,6 +83,7 @@ export async function sendResendPdfEmail(input: {
   pdf: Buffer;
   idempotencyKey: string;
 }): Promise<{ providerMessageId: string }> {
+  assertDecemberPaymentPreviewEmailAllowed();
   return sendResendEmail({
     to: input.to,
     subject: input.subject,

@@ -1,3 +1,4 @@
+import "../server/commerce/december-payment-preview-entry";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 
 import { getPublicSampleReportDownload } from "../server/public-sample-report-service";

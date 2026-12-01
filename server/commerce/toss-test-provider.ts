@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isExplicitTestPaymentRuntime } from "./test-runtime";
+import { isDecemberPaymentPreview } from "./december-payment-preview";
 
 const TOSS_TEST_CONFIRM_URL = "https://api.tosspayments.com/v1/payments/confirm";
 const TOSS_TEST_PAYMENT_URL = "https://api.tosspayments.com/v1/payments";
@@ -31,7 +32,11 @@ function getRequiredTestKey(name: "TOSS_TEST_CLIENT_KEY" | "TOSS_TEST_SECRET_KEY
 }
 
 export function isTossTestPaymentEnabled(): boolean {
-  return isExplicitTestPaymentRuntime() &&
+  const dedicatedDecemberPreview = isDecemberPaymentPreview()
+    && process.env.HUSIM_DECEMBER_TOSS_TEST_ONLY === "1"
+    && process.env.VERCEL_ENV === "preview"
+    && process.env.VERCEL_REGION === "icn1";
+  return (dedicatedDecemberPreview || isExplicitTestPaymentRuntime()) &&
     Boolean(process.env.TOSS_TEST_CLIENT_KEY?.trim()) &&
     Boolean(process.env.TOSS_TEST_SECRET_KEY?.trim());
 }
