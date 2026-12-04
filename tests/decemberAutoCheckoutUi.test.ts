@@ -98,6 +98,7 @@ function harness(source = checkoutSource, options: HarnessOptions = {}) {
     "@/lib/conversion-tracking": { createConversionEventInput: vi.fn(async () => ({})), getPaymentConversionScope: vi.fn(async () => "scope") },
     "@/hooks/use-auth": { useAuth: () => auth },
     "@/hooks/use-colors": { useColors: () => ({ foreground: "#333", muted: "#888", primary: "#456" }) },
+    "@/hooks/use-december-event-clock": { useDecemberEventClock: (data: any) => ({ active: data?.active === true, isActive: () => status.data.active === true }) },
     "@/constants/oauth": { startKakaoLogin: login },
     "@/shared/opening-campaign": { isOpeningCampaignAvailable: () => false, OPENING_CAMPAIGN_COUPON_CODE: "OPENING" },
     "@react-native-async-storage/async-storage": { getItem: getStored, setItem: vi.fn() },
@@ -283,7 +284,7 @@ describe("12월 비회원 이메일 checkout 실제 UI mock", () => {
     ui.auto.mutateAsync.mockResolvedValue(ui.amounts("personal_deep", "inactive"));
     await ui.settle();
     expect(text(ui.byId("checkout-payment-button"))).toContain("29,000원");
-    expect(checkoutSource).toContain('december.data?.active === true && autoResult?.state === "applied"');
+    expect(checkoutSource).toContain('decemberActive && autoResult?.state === "applied"');
   });
 
   it("클릭 직전 금액·상태가 바뀌면 요약을 갱신하고 다음 클릭 전에는 주문·SDK를 열지 않는다", async () => {
@@ -336,6 +337,27 @@ describe("12월 비회원 이메일 checkout 실제 UI mock", () => {
     await ui.settle();
     expect(ui.sdkLoad).not.toHaveBeenCalled();
     expect(ui.rendered()).toContain("결제창은 열지 않았습니다");
+  });
+
+  it("새 견적 대기 중 만료되면 주문과 SDK를 열지 않는다", async () => {
+    const ui = harness(checkoutSource, { test: true });
+    await ui.settle();
+    ui.auto.mutateAsync.mockImplementationOnce(async () => { ui.status.data.active = false; return ui.amounts("personal_deep"); });
+    await ui.byId("checkout-payment-button").props.onPress();
+    expect(ui.createTest.mutateAsync).not.toHaveBeenCalled();
+    expect(ui.sdkLoad).not.toHaveBeenCalled();
+  });
+
+  it("기생성 할인 주문 응답이 E 이후 도착하면 SDK 시작을 차단한다", async () => {
+    const ui = harness(checkoutSource, { test: true });
+    await ui.settle();
+    ui.createTest.mutateAsync.mockImplementationOnce(async () => {
+      ui.status.data.active = false;
+      return { finalAmountKrw: 9900, status: "pending", expiresAt: "2026-12-31T15:00Z", orderNumber: "HC-LOCAL", tossClientKey: "never-used" };
+    });
+    await ui.byId("checkout-payment-button").props.onPress();
+    expect(ui.createTest.mutateAsync).toHaveBeenCalledOnce();
+    expect(ui.sdkLoad).not.toHaveBeenCalled();
   });
 
   it("라이브 플래그에서만 실제 청구 안내와 CTA를 표시하고 expected 금액을 라이브 생성에 보낸다", async () => {

@@ -20,6 +20,7 @@ import {
 import { startKakaoLogin } from "@/constants/oauth";
 import { useAuth } from "@/hooks/use-auth";
 import { trpc } from "@/lib/trpc";
+import { useDecemberEventClock } from "@/hooks/use-december-event-clock";
 
 export default function DecemberCouponsScreen() {
   const router = useRouter();
@@ -43,13 +44,13 @@ export default function DecemberCouponsScreen() {
     if (!auth.loading) void refetchDecemberStatus();
   }, [auth.user?.id, auth.loading, refetchDecemberStatus]);
   const claim = trpc.commerce.coupons.claimDecember.useMutation();
-  const active = decemberStatus.isSuccess && decemberStatus.data?.active === true;
+  const { active, isActive } = useDecemberEventClock(decemberStatus.isSuccess ? decemberStatus.data : undefined, refetchDecemberStatus);
   const offers: DecemberCouponOffer[] = decemberStatus.data?.offers ?? [];
   const hasAvailableCoupons = offers.some((offer) => offer.state === "available");
   const claimDisabled = !active || !hasAvailableCoupons || auth.loading || Boolean(auth.error) || claim.isPending || decemberStatus.isFetching;
 
   const handleClaimAll = async () => {
-    if (claimDisabled || claimInProgress.current) return;
+    if (claimDisabled || !isActive() || claimInProgress.current) return;
     setFeedback(null);
     setLoginError(null);
     // Only the authenticated account owns coupons; never email or device storage.

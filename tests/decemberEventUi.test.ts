@@ -86,6 +86,7 @@ function pageHarness(options: { authenticated?: boolean; active?: boolean; state
     "@/components/december-event-banner": banner,
     "@/constants/oauth": { startKakaoLogin: login },
     "@/hooks/use-auth": { useAuth: () => ({ isAuthenticated: options.authenticated ?? false, loading: false, error: null, refresh: vi.fn() }) },
+    "@/hooks/use-december-event-clock": { useDecemberEventClock: (data: any) => ({ active: data?.active === true, isActive: () => data?.active === true }) },
     "@/lib/trpc": { trpc: {
       useUtils: () => ({ commerce: { coupons: { decemberStatus: { setData, invalidate } } } }),
       commerce: { coupons: {
@@ -146,7 +147,7 @@ describe("12월 이벤트 UI 계약", () => {
     expect(homeSource).toContain("eventLogoContainer: { width: 64, height: 64");
     for (const source of [homeSource, relationshipSource]) {
       expect(source).toContain("trpc.commerce.coupons.decemberStatus.useQuery");
-      expect(source).toContain("decemberStatus.data?.active === true");
+      expect(source).toContain("useDecemberEventClock(decemberStatus.isSuccess ? decemberStatus.data : undefined");
       expect(source).toContain("<DecemberOfferPrice offer=");
       expect(source).not.toContain("december-coupons");
       expect(source).not.toContain("할인 쿠폰 받기");

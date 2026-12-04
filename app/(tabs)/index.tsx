@@ -15,6 +15,7 @@ import { type SampleReportProduct } from '@/shared/sample-reports';
 import { startKakaoLogin } from '@/constants/oauth';
 import { useAuth } from '@/hooks/use-auth';
 import { DecemberEventBanner, DecemberOfferPrice, getActiveDecemberOffer } from '@/components/december-event-banner';
+import { useDecemberEventClock } from '@/hooks/use-december-event-clock';
 
 const { width, height } = Dimensions.get('window');
 const ADMIN_LOGO_TAP_COUNT_REQUIRED = 5;
@@ -105,7 +106,7 @@ export default function HomeScreen() {
   useEffect(() => {
     if (!auth.loading) void refetchDecemberStatus();
   }, [auth.user?.id, auth.loading, refetchDecemberStatus]);
-  const decemberActive = decemberStatus.isSuccess && decemberStatus.data?.active === true;
+  const { active: decemberActive } = useDecemberEventClock(decemberStatus.isSuccess ? decemberStatus.data : undefined, refetchDecemberStatus);
   const personalDecemberOffer = getActiveDecemberOffer(decemberActive ? decemberStatus.data : undefined, 'personal_deep');
   // 설정을 불러오는 동안에는 상품 안내를 열어 둔다. 서버가 결제 가능 여부를
   // 최종 판정하며, 운영에서 공개가 꺼진 경우에도 안내 화면은 확인할 수 있다.

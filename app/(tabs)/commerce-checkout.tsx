@@ -29,6 +29,7 @@ import {
 } from "@/lib/conversion-tracking";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/hooks/use-auth";
+import { useDecemberEventClock } from "@/hooks/use-december-event-clock";
 
 type TossPaymentsInstance = {
   payment(input: { customerKey: "ANONYMOUS" }): {
@@ -163,6 +164,7 @@ export default function CommerceCheckoutScreen() {
   const [hydrated, setHydrated] = useState(Platform.OS !== "web");
   useEffect(() => { setHydrated(true); }, []);
   const december = trpc.commerce.coupons.decemberStatus.useQuery(undefined, { staleTime: 0, refetchOnMount: "always", refetchInterval: 10_000, refetchOnWindowFocus: true });
+  const { active: decemberActive, isActive: isDecemberActive } = useDecemberEventClock(december.isSuccess ? december.data : undefined, december.refetch);
   const params = useLocalSearchParams<{
     product?: string | string[];
     relationType?: string | string[];
@@ -199,7 +201,7 @@ export default function CommerceCheckoutScreen() {
   const product = productCode ? getCommerceProduct(productCode) : undefined;
   const [email, setEmail] = useState("");
   const decemberOffer = isPaidAnalysisCode(productCode)
-    ? getActiveDecemberOffer(december.isSuccess ? december.data : undefined, productCode)
+    ? getActiveDecemberOffer(decemberActive ? december.data : undefined, productCode)
     : undefined;
   // Email is sent only in mutation bodies, never in query keys/URLs or analytics.
   const normalizedEmail = email.trim().toLowerCase();
@@ -217,7 +219,7 @@ export default function CommerceCheckoutScreen() {
   const [autoErrorScope, setAutoErrorScope] = useState<string | null>(null);
   const autoScope = JSON.stringify([
     auth.user?.id ?? "guest", productCode, quoteEmail ?? null,
-    december.data?.active ?? "unknown", decemberOffer?.state ?? "none",
+    decemberActive, decemberOffer?.state ?? "none",
     december.data?.startsAt, december.data?.endsAt,
   ]);
   const currentQuoteScope = useRef(autoScope);
@@ -225,7 +227,7 @@ export default function CommerceCheckoutScreen() {
   const requestInFlight = useRef(false);
   const autoResult = autoResolution?.scope === autoScope ? autoResolution.result : undefined;
   // A previously applied quote is unusable as soon as the server closes the event.
-  const autoQuote = december.data?.active === true && autoResult?.state === "applied" ? autoResult.quote : null;
+  const autoQuote = decemberActive && autoResult?.state === "applied" ? autoResult.quote : null;
   const autoMutateAsync = autoDecember.mutateAsync;
   const [autoAttempt, setAutoAttempt] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
@@ -490,13 +492,18 @@ export default function CommerceCheckoutScreen() {
     if (requestInFlight.current) return;
     requestInFlight.current = true;
     const requestedScope = autoScope;
+    const assertCampaignStillActive = () => {
+      if (autoResult?.state === "applied" && !isDecemberActive()) throw new Error("DECEMBER_CHECKOUT_EXPIRED");
+    };
     setProcessing(true);
     setMessage(null);
     let funnelOrderNumber: string | null = null;
     try {
+      assertCampaignStillActive();
       // Recheck the exact product/email immediately before creating an order.
       const freshAuto = await autoMutateAsync({ productCode, email: normalizedEmail });
       if (currentQuoteScope.current !== requestedScope) return;
+      assertCampaignStillActive();
       setAutoResolution({ scope: requestedScope, result: freshAuto });
       const freshQuote = freshAuto.state === "applied" ? freshAuto.quote : null;
       if (freshAuto.state === "reserved" || (freshAuto.state === "applied" && !freshQuote) ||
@@ -529,10 +536,12 @@ export default function CommerceCheckoutScreen() {
         await moveToAnalysis(checkout.startGrant);
         return;
       }
+      assertCampaignStillActive();
       funnelOrderNumber = checkout.orderNumber;
       trackPaymentFunnelEvent("toss_request", checkout.orderNumber);
       const TossPayments = await loadTossPaymentsScript();
       if (currentQuoteScope.current !== requestedScope) return;
+      assertCampaignStillActive();
       const tossPayments = TossPayments(checkout.tossClientKey);
       const payment = tossPayments.payment({ customerKey: "ANONYMOUS" });
       const origin = window.location.origin;
@@ -780,7 +789,7 @@ export default function CommerceCheckoutScreen() {
           {autoResult?.state === "applied" && autoQuote ? <Text style={styles.openingCampaignText}>회원가입 없이 12월 행사 자동 할인{!emailValid ? " · 이메일 입력 후 사용 한도를 확인합니다." : ""}</Text> : null}
           {autoResult?.state === "used" ? <Text style={styles.openingCampaignPrompt}>이 이메일 또는 계정으로 이 상품의 12월 할인을 이미 사용했습니다. 이번 주문은 정가 {formatDecemberKrw(autoResult.listAmountKrw)}입니다.</Text> : null}
           {autoResult?.state === "reserved" ? <Text style={styles.couponError}>기존 주문에서 이 상품의 할인이 예약되어 있습니다. 새 결제는 중복 진행하지 않습니다. 정가 {formatDecemberKrw(autoResult.listAmountKrw)}이며, 새 주문의 할인액·최종 금액은 기존 결제 결과 확인 후 확정됩니다.</Text> : null}
-          {autoResult?.state === "inactive" ? <Text style={styles.openingCampaignPrompt}>{december.data?.active ? "이 상품은 행사 자동 적용 대상이 아닙니다." : "12월 행사 기간이 아닙니다."} 행사 할인 0원 · 정가 적용.</Text> : null}
+          {autoResult?.state === "inactive" ? <Text style={styles.openingCampaignPrompt}>{decemberActive ? "이 상품은 행사 자동 적용 대상이 아닙니다." : "12월 행사 기간이 아닙니다."} 행사 할인 0원 · 정가 적용.</Text> : null}
         </View>
         {autoErrorScope === autoScope || december.isError ? <Pressable testID="checkout-auto-discount-retry" accessibilityRole="button" onPress={() => { void refetchDecember(); setAutoAttempt((attempt) => attempt + 1); }}><Text style={styles.policyLink}>자동 할인·금액 다시 확인</Text></Pressable> : null}
         {auth.isAuthenticated && (autoResult?.state === "reserved" || autoResult?.state === "used") ? <Pressable onPress={() => router.push("/my-page" as any)} accessibilityRole="link"><Text style={styles.policyLink}>기존 주문·이용권·결과 확인</Text></Pressable> : null}

@@ -36,6 +36,7 @@ import {
 } from "@/shared/sample-reports";
 import { DecemberEventBanner, DecemberOfferPrice, getActiveDecemberOffer } from "@/components/december-event-banner";
 import { useAuth } from "@/hooks/use-auth";
+import { useDecemberEventClock } from "@/hooks/use-december-event-clock";
 
 export default function CoupleStartScreen() {
   const router = useRouter();
@@ -74,7 +75,7 @@ export default function CoupleStartScreen() {
   useEffect(() => {
     if (!auth.loading) void refetchDecemberStatus();
   }, [auth.user?.id, auth.loading, refetchDecemberStatus]);
-  const decemberActive = decemberStatus.isSuccess && decemberStatus.data?.active === true;
+  const { active: decemberActive } = useDecemberEventClock(decemberStatus.isSuccess ? decemberStatus.data : undefined, refetchDecemberStatus);
   // 설정 조회 중에도 상품 선택과 정보 입력 안내를 막지 않는다. 결제 실행 여부는
   // 서버가 최종 판정하며, 운영에서 공개가 꺼져도 안내 화면은 볼 수 있다.
   const paidAnalysisPublicEnabled =
